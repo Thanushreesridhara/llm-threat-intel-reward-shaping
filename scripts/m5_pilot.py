@@ -45,6 +45,8 @@ ARMS = {
     "B": dict(model="deepseek/deepseek-v4.1-flash-1214", tag="deepinfra/fp8", mode="nonthink", effort="none", price=(0.098e-6, 0.294e-6)),
     "C": dict(model="moonshotai/kimi-k3.1-pro", tag="deepinfra/bf16", mode="native", effort="low", price=(1.9e-6, 9.5e-6)),
     "D": dict(model="deepseek/deepseek-v4-pro-0813", tag="deepinfra/fp8", mode="native", effort="low", price=(1.3e-6, 2.6e-6)),
+    # fallback candidate for the full run (D70): V4 Pro with arm B's exact prompt and settings; not part of the pilot RUN_ORDER
+    "F": dict(model="deepseek/deepseek-v4-pro-0813", tag="deepinfra/fp8", mode="nonthink", effort="none", price=(1.3e-6, 2.6e-6)),
 }
 RUN_ORDER = "BADC"  # cheapest first
 NVD_QUOTA = {"CWE-664": 22, "CWE-707": 16, "CWE-284": 14, "CWE-693": 12, "CWE-710": 10, "CWE-703": 9, "CWE-691": 9, "CWE-682": 8}
@@ -138,7 +140,7 @@ def dry_run() -> None:
 RPM_LIMIT = {"C": 20}  # OpenRouter new-account limit for moonshotai/kimi-k3.1-pro, from the 429 message
 
 
-def request_body(arm: str, row: dict, sample: int) -> dict:
+def request_body(arm: str, row: dict, sample: int, seed_off: int = 0) -> dict:
     a = ARMS[arm]
     return {
         "model": a["model"],
@@ -146,7 +148,7 @@ def request_body(arm: str, row: dict, sample: int) -> dict:
         "max_tokens": MAX_TOKENS,
         "temperature": TEMPERATURE,
         "top_p": TOP_P,
-        "seed": SEED + (sum(map(ord, row["id"])) * 2) % 100000 + sample,
+        "seed": SEED + (sum(map(ord, row["id"])) * 2) % 100000 + sample + seed_off,
         "reasoning": {"effort": a["effort"], "exclude": False},
         "provider": {"only": [a["tag"]], "allow_fallbacks": False, "require_parameters": True, "data_collection": "deny",
                      "zdr": True, "enforce_distillable_text": True},
