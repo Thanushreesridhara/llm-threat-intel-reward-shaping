@@ -135,6 +135,9 @@ def dry_run() -> None:
     print(f"whole pilot: worst case ${total_worst:.2f}, typical ${total_typ:.2f}; checkpoint ${CHECKPOINT_USD:.2f}. Nothing was sent.")
 
 
+RPM_LIMIT = {"C": 20}  # OpenRouter new-account limit for moonshotai/kimi-k3.1-pro, from the 429 message
+
+
 def request_body(arm: str, row: dict, sample: int) -> dict:
     a = ARMS[arm]
     return {
@@ -170,6 +173,7 @@ def go(arms: str) -> int:
     rows = select()
     (OUT / "prompts.json").write_text(json.dumps([{k: v for k, v in r.items() if k != "text"} for r in rows], indent=1))
     lock = threading.Lock()
+    pace = threading.Lock()
     state = {"spent": 0.0, "stop": None}
     for f in OUT.glob("arm_*.jsonl"):
         state["spent"] += sum(json.loads(line).get("cost", 0.0) for line in f.read_text().splitlines())
@@ -184,6 +188,9 @@ def go(arms: str) -> int:
                 if state["stop"] or state["spent"] >= CHECKPOINT_USD:
                     state["stop"] = state["stop"] or f"billed ${state['spent']:.3f} reached the pilot checkpoint ${CHECKPOINT_USD:.2f}"
                     return
+            if arm in RPM_LIMIT:  # new-account limit on this model (HTTP 429 seen for arm C): one call per 60/limit seconds
+                with pace:
+                    time.sleep(60.0 / RPM_LIMIT[arm] + 0.3)
             began = time.time()
             resp = call(request_body(arm, row, sample), key)
             if "error" in resp or "choices" not in resp:
@@ -244,8 +251,9 @@ def leakage(think: str, all_ids: set, tactic_ids: set) -> list[str]:
 
 def build_trace(rec: dict, mode: str) -> str:
     """The SFT completion: the teacher's own text, or its reasoning wrapped as the think block plus its answer."""
-    if mode == "nonthink":
+    if mode == "nonthink" and not rec["reasoning"].strip():
         return rec["content"].strip()
+    # arm B: the provider moved the prompted <think> text into the reasoning field (383 of 400 calls), so rebuild as for native modes
     answer = rec["content"].strip()
     return f"<think>\n{rec['reasoning'].strip()}\n</think>\n\n{answer}" if rec["reasoning"].strip() else answer
 
