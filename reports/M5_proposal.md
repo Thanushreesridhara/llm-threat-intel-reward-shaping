@@ -1,50 +1,29 @@
-# M5 proposal: teacher traces (GATE; nothing is called until approved)
+# M5 proposal: teacher traces (GATE). Pilot ready; no paid call made
 
-Date: 2026-12-23. Status: **proposal only. No paid or hosted call has been made, no key is configured, and no provider page has been read.** This follows the plan (an open-weight teacher, no proprietary API, D-numbers below) and the brief (M5 gate: provider, model, cost estimate, the provider's terms on training with outputs; wait for approval).
+Date: 2026-12-23. Status: **pilot code written and dry-run only; waiting for the owner to confirm that `OPENROUTER_API_KEY` is set.** Rulings: D67. Nothing has been sent to any provider and the key has not been read.
 
-## 1. What would be sent, and what would not
-- **Only SFT-pool prompts** (2,000 items: 1,000 NVD descriptions, 1,000 ATT&CK procedure texts), public text from NVD and ATT&CK plus my fixed instruction block. Never sent: the holdout, the temporal split, the validation pool, any benchmark item, the GRPO pool, gold labels (the teacher works blind), or anything about this project, its name, or its owner.
-- The key is read from an environment variable by the client; I never read or print it. I need you to tell me the variable name and to set it yourself.
+## 1. What was read (read-only, public)
+- OpenRouter's public model list and per-model endpoint lists (all three models exist), its public zero-data-retention endpoint list, its provider list, and its routing, reasoning-token and logging documentation.
+- Hugging Face model cards for the licenses and revisions (D67 has the revisions): V4.1 Flash 1214 MIT, Qwen3.8 27B Apache-2.0, V4 Pro 0813 MIT.
+- **Not read:** DeepInfra's own terms and privacy pages (outside the allowlist). If you want them read, add `deepinfra.com` or read them yourself.
 
-## 2. Provider and model (the choice is yours)
-| | Proposal | Why | Not verified yet |
-|---|---|---|---|
-| Model | **Qwen3-32B** (Apache-2.0 weights), non-thinking mode, with the `<think>...</think><answer>...</answer>` format asked for in the instruction block | The plan names it; Apache-2.0 permits training on outputs; its built-in thinking mode would run to thousands of tokens, against the 800-token target (brief addendum, M1) | that the chosen provider serves exactly this model and revision |
-| Provider | **Together AI** (serverless, pay per token), as first choice | Hosts Qwen3-32B and DeepSeek-R1 open weights per its public catalogue as I remember it | its current model list, price, and rate limits; I cannot read its pages (outside the allowlist) without your permission |
-| Alternatives | Hugging Face Inference Providers (Hugging Face is on the allowlist; the underlying provider's terms still apply); OpenRouter; DeepSeek-R1 open weights instead of Qwen3 | | same |
-| Fallback (free, no paid call) | Local Qwen3-14B, 4-bit (about 10 GB), on this GPU: about 8,000 generations of about 600 tokens, roughly 3 to 6 GPU hours at D45 (GPU time is not a constraint) | Quality below a 32B teacher; the trace style is then a 14B style | measured speed of 14B on this card |
-| Not allowed | Claude, GPT or any proprietary API as teacher | The plan bans it because their terms restrict training downstream models on outputs | |
-
-**Provider terms on training with outputs.** I have not read them. Before any call I need to read the provider's current terms and the model licence and quote the relevant clause in the final report. **Request:** may I read, read-only and without an account, the provider's public pricing page and terms of service (names to be given: the pages for the provider you choose)? Anything else stays blocked.
-
-## 3. Cost estimate (formula first; prices are my assumption, not read from a page)
-Design: k = 4 samples per SFT prompt (temperature 0.7, top_p 0.8), blind, cap of 1,024 generated tokens each, keep at most 2 distinct passing traces per prompt, target about 2,500 clean traces from 2,000 prompts.
-- Generations: 2,000 × 4 = **8,000**.
-- Tokens (to be measured in the test batch): about 700 input (instruction block plus prompt) and about 600 output per generation, so **about 5.6 M input and 4.8 M output tokens**.
-
-| Assumed price per million tokens (input / output) | Total |
+## 2. Pilot design
+| Item | Choice |
 |---|---|
-| low: $0.10 / $0.30 | about **$2.0** |
-| central: $0.30 / $0.60 | about **$4.6** |
-| high (three times central): $0.90 / $1.80 | about **$13.7** |
+| Models | `deepseek/deepseek-v4.1-flash-1214`, `qwen/qwen3.8-27b`, quality ceiling `deepseek/deepseek-v4-pro-0813` |
+| Provider | DeepInfra `deepinfra/fp8` for all three (zero-data-retention endpoint, fp8, supports seed); `only` that endpoint, no fallback, `data_collection: deny`, `zdr: true`, `enforce_distillable_text: true`, `require_parameters: true` |
+| Reasoning | off (`reasoning.effort: none`); billed reasoning tokens are reported to confirm they are zero |
+| Generation | 1,024 tokens, temperature 0.7, top_p 0.95, one seed per call |
+| Prompts | 40 SFT-pool prompts (20 NVD, 20 ATT&CK), seed 42, 2 samples each, per model: 240 calls. Texts are checked against the frozen hashes. Only the prompt text and the blind instruction are sent: no gold label, nothing from the holdout, temporal, validation or GRPO partitions |
+| Student prompt | the user message below (it will also be the SFT and GRPO prompt) plus a teacher-only system message (`src/ctirl/data/prompts.py`) |
+| Cost | worst case **$0.42** for all 240 calls (every call using all 1,024 tokens); typical about $0.18. Stop and ask if billed cost passes $3 |
 
-- **Spending cap I propose: $25 in total** for M5 (about five times the central estimate), enforced by the client: it adds up the token usage the provider reports and stops at 80% ($20) to ask you. This follows D45's rule of asking when a projection passes about twice the estimate.
-- **Per-generation cap:** 1,024 new tokens; traces whose think plus answer exceed about 800 tokens (counted with the Qwen3 tokenizer) are dropped, and I report the survival rate under that cap (brief addendum).
-- **Expected yield, three cases:** per-generation pass rate 15% gives about 1,200 clean traces (below target; I would stop and ask before sourcing more or spending more), 30% gives about 2,400, 50% gives the cap of 2 per prompt, about 3,000 to 3,500 before the 2,500 target is applied. The pass rate for a 32B model on these tasks is unknown; the test batch gives a first reading.
+Student prompt for an NVD item: "Identify the most specific CWE weakness that this vulnerability description is an instance of. Description: [text] Reason briefly inside `<think></think>`, then give exactly one ID inside `<answer></answer>`, for example `<answer>CWE-79</answer>`." The ATT&CK version asks for the technique or sub-technique the procedure example demonstrates.
 
-## 4. Twenty-prompt test batch (the first and only call before your next approval)
-- 20 SFT-pool prompts, seed 42, 10 NVD and 10 ATT&CK, one sample each (about 14,000 input and 12,000 output tokens, **about $0.01** at the central price).
-- Checks, reported with the raw counts: (a) the format parses (exact `<think>` then `<answer>` structure); (b) every ID in the answer exists in the pinned ATT&CK v17.1 graph or CWE 4.17 graph; (c) the answer equals gold (so I get a first pass rate); (d) think plus answer length under about 800 tokens, and the length distribution; (e) real token usage against my 700 / 600 assumption, to re-do the estimate; (f) no gold or "correct answer" wording leaks into the trace; (g) the provider's response headers or logs show nothing unexpected (for example a model substituted for the one requested).
-- I stop after the batch and show you the numbers and the re-computed estimate. The full run (8,000 generations) needs your second go.
+**Reported after the pilot** (`scripts/m5_pilot.py --score`): exact-match yield; format-valid rate (the strict format reward); valid-ID rate (IDs exist in ATT&CK v17.1 or CWE 4.17); share within 800 think-plus-answer tokens; billed input, output and reasoning tokens per call; cost per call and per kept trace (kept = valid format, valid ID, equals gold, within 800 tokens); the model and provider the response names, to catch a substituted model; and the extrapolated full-run cost and yield for 2, 3, 4, 6 and 8 tries per prompt over the 2,000 SFT prompts, at most 2 kept traces per prompt (assuming the pilot rate holds and tries are independent; the pilot's two samples per prompt give a first check of independence).
 
-## 5. Fifty-trace audit plan (after the full run, before anything is used for SFT)
-- Draw **50 kept traces at random** (seed 42), balanced as the SFT pool is (about 25 NVD, about 25 ATT&CK).
-- I read each one against a fixed checklist and give you a table plus the traces: (1) reasoning is about the prompt's content and mentions no entity absent from the prompt; (2) the answer follows from the reasoning (no jump); (3) the reasoning does not name or hint at the gold label before deriving it; (4) no copy of the instruction block; (5) readable, no repetition or loop; (6) length within the cap. Each trace is marked pass or fail with the reason; I report the count per criterion and the 95% interval for the failure rate.
-- Also reported: pass rates by tactic and CWE branch; the input-only EPI distribution of the kept traces with the frozen entity list and the zero-entity share beside it. **I propose an EPI threshold from that distribution but do not apply it** without your OK (brief).
-- The audit cannot show that all 2,500 are good; it can show that about 50 are, within an interval of roughly ±12 points for a 10% failure rate. If more than a few traces fail the checklist, I stop and ask.
+## 3. After the pilot: full-run proposal (separate approval)
+I send the model choice, tries per prompt, estimated cost and expected yield, the 50-trace audit plan (50 random kept traces, seed 42, about half NVD and half ATT&CK, read against a six-point checklist: grounded in the prompt text, answer follows from the reasoning, no hint of the gold label before it is derived, no copy of the instruction, readable and not repetitive, within the length cap; counts per criterion with a 95% interval), the pass rates by tactic and CWE branch, and the input-only EPI distribution of kept traces with the frozen entity list (threshold proposed, not applied). Checkpoints: stop and ask if the projected or actual cost passes 1.5 times the approved estimate or $25, whichever is higher. If the yield is too low or the traces are weak, I propose more tries or a stronger teacher rather than a smaller dataset.
 
-## 6. What I need from you
-1. Provider and model (or the free local fallback), and whether I may read that provider's public price and terms pages.
-2. The spending cap ($25 proposed) and the number of samples per prompt (4 proposed).
-3. The name of the environment variable that holds the key (you set it; I do not read it).
-4. Your go for the 20-prompt test batch only. Nothing is sent before that.
+## 4. What I need from you
+Confirm that `OPENROUTER_API_KEY` is set (you set it; I never read it). Then I run `scripts/m5_pilot.py --go` (it refuses to start without the variable), score it, and send the full-run proposal.
