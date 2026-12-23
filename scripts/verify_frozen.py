@@ -36,6 +36,11 @@ def verify(manifest: Path, root: Path = ROOT) -> list[str]:
     return problems
 
 
+def within_pool_duplicates(ids: dict[str, list[str]]) -> list[str]:
+    """Permanent check (D65): no id may appear twice inside one partition. The first M4 draw failed exactly this."""
+    return [f"duplicate ids inside {n}: {len(v) - len(set(v))}" for n, v in ids.items() if len(v) != len(set(v))]
+
+
 def verify_partitions(root: Path = ROOT) -> list[str]:
     import collections
 
@@ -45,9 +50,7 @@ def verify_partitions(root: Path = ROOT) -> list[str]:
     expected = json.loads((root / "data/manifests/m4_expected_counts.json").read_text())
     problems = []
     ids = {n: [i["id"] for part in ("nvd", "attack") for i in pools[n][part]] for n in NAMES}
-    for n in NAMES:
-        if len(ids[n]) != len(set(ids[n])):
-            problems.append(f"duplicate ids inside {n}")
+    problems += within_pool_duplicates(ids)
     for k, a in enumerate(NAMES):
         for b in NAMES[k + 1 :]:
             common = set(ids[a]) & set(ids[b])

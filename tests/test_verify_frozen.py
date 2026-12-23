@@ -27,3 +27,9 @@ def test_detects_every_kind_of_change(tmp_path):
     assert vf.verify(manifest, tmp_path) == ["changed: data/benchmarks/x/a.tsv"]
     file.unlink()
     assert vf.verify(manifest, tmp_path) == ["missing: data/benchmarks/x/a.tsv"]
+
+
+def test_a_repeated_id_inside_a_partition_is_reported():
+    """Permanent (D65): the first M4 draw put two ATT&CK items into GRPO twice."""
+    assert vf.within_pool_duplicates({"grpo": ["a", "b"], "sft": ["c"]}) == []
+    assert vf.within_pool_duplicates({"grpo": ["a", "b", "a"], "sft": ["c"]}) == ["duplicate ids inside grpo: 1"]

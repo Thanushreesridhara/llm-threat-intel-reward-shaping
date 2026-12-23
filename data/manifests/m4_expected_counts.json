@@ -1,0 +1,223 @@
+{
+ "grpo": {
+  "attack": 3500,
+  "cwe_labels": 132,
+  "group_techniques": {
+   "changed": 129,
+   "other": 11,
+   "unchanged": 330
+  },
+  "groups": {
+   "changed": 812,
+   "other": 56,
+   "unchanged": 2632
+  },
+  "nvd": 3500,
+  "roots": {
+   "CWE-284": 482,
+   "CWE-435": 7,
+   "CWE-664": 1796,
+   "CWE-682": 75,
+   "CWE-691": 112,
+   "CWE-693": 279,
+   "CWE-697": 3,
+   "CWE-703": 133,
+   "CWE-707": 905,
+   "CWE-710": 160
+  },
+  "tactics": {
+   "collection": 238,
+   "command-and-control": 405,
+   "credential-access": 170,
+   "defense-evasion": 868,
+   "discovery": 670,
+   "execution": 426,
+   "exfiltration": 81,
+   "impact": 128,
+   "initial-access": 153,
+   "lateral-movement": 132,
+   "persistence": 365,
+   "privilege-escalation": 354,
+   "reconnaissance": 64,
+   "resource-development": 130
+  },
+  "techniques": 470,
+  "total": 7000
+ },
+ "holdout": {
+  "attack": 875,
+  "cwe_labels": 111,
+  "group_techniques": {
+   "changed": 71,
+   "other": 7,
+   "unchanged": 211
+  },
+  "groups": {
+   "changed": 205,
+   "other": 15,
+   "unchanged": 655
+  },
+  "nvd": 875,
+  "roots": {
+   "CWE-284": 117,
+   "CWE-435": 1,
+   "CWE-664": 451,
+   "CWE-682": 21,
+   "CWE-691": 27,
+   "CWE-693": 68,
+   "CWE-697": 1,
+   "CWE-703": 33,
+   "CWE-707": 226,
+   "CWE-710": 39
+  },
+  "tactics": {
+   "collection": 67,
+   "command-and-control": 109,
+   "credential-access": 45,
+   "defense-evasion": 220,
+   "discovery": 181,
+   "execution": 113,
+   "exfiltration": 24,
+   "impact": 14,
+   "initial-access": 39,
+   "lateral-movement": 12,
+   "persistence": 92,
+   "privilege-escalation": 90,
+   "reconnaissance": 3,
+   "resource-development": 33
+  },
+  "techniques": 289,
+  "total": 1750
+ },
+ "sft": {
+  "attack": 1000,
+  "cwe_labels": 113,
+  "group_techniques": {
+   "changed": 79,
+   "other": 7,
+   "unchanged": 226
+  },
+  "groups": {
+   "changed": 231,
+   "other": 16,
+   "unchanged": 753
+  },
+  "nvd": 1000,
+  "roots": {
+   "CWE-284": 138,
+   "CWE-435": 1,
+   "CWE-664": 512,
+   "CWE-682": 24,
+   "CWE-691": 32,
+   "CWE-693": 79,
+   "CWE-697": 1,
+   "CWE-703": 37,
+   "CWE-707": 258,
+   "CWE-710": 45
+  },
+  "tactics": {
+   "collection": 70,
+   "command-and-control": 120,
+   "credential-access": 48,
+   "defense-evasion": 247,
+   "discovery": 196,
+   "execution": 129,
+   "exfiltration": 25,
+   "impact": 31,
+   "initial-access": 45,
+   "lateral-movement": 30,
+   "persistence": 104,
+   "privilege-escalation": 103,
+   "reconnaissance": 10,
+   "resource-development": 37
+  },
+  "techniques": 312,
+  "total": 2000
+ },
+ "temporal": {
+  "attack": 450,
+  "cwe_labels": 64,
+  "group_techniques": {
+   "changed": 94,
+   "new": 28,
+   "unchanged": 144
+  },
+  "groups": {
+   "changed": 180,
+   "new": 78,
+   "unchanged": 192
+  },
+  "nvd": 150,
+  "roots": {
+   "CWE-284": 26,
+   "CWE-664": 70,
+   "CWE-682": 10,
+   "CWE-691": 19,
+   "CWE-693": 7,
+   "CWE-703": 7,
+   "CWE-707": 25,
+   "CWE-710": 11
+  },
+  "tactics": {
+   "collection": 18,
+   "command-and-control": 34,
+   "credential-access": 25,
+   "defense-impairment": 47,
+   "discovery": 53,
+   "execution": 55,
+   "exfiltration": 8,
+   "impact": 9,
+   "initial-access": 17,
+   "lateral-movement": 11,
+   "persistence": 42,
+   "privilege-escalation": 54,
+   "reconnaissance": 6,
+   "resource-development": 27,
+   "stealth": 163
+  },
+  "techniques": 266,
+  "total": 600
+ },
+ "validation": {
+  "attack": 250,
+  "cwe_labels": 77,
+  "group_techniques": {
+   "changed": 41,
+   "other": 3,
+   "unchanged": 111
+  },
+  "groups": {
+   "changed": 60,
+   "other": 4,
+   "unchanged": 186
+  },
+  "nvd": 250,
+  "roots": {
+   "CWE-284": 35,
+   "CWE-664": 128,
+   "CWE-682": 5,
+   "CWE-691": 9,
+   "CWE-693": 20,
+   "CWE-703": 10,
+   "CWE-707": 64,
+   "CWE-710": 11
+  },
+  "tactics": {
+   "collection": 17,
+   "command-and-control": 30,
+   "credential-access": 11,
+   "defense-evasion": 64,
+   "discovery": 56,
+   "execution": 33,
+   "exfiltration": 7,
+   "impact": 4,
+   "initial-access": 12,
+   "lateral-movement": 3,
+   "persistence": 23,
+   "privilege-escalation": 24,
+   "resource-development": 10
+  },
+  "techniques": 155,
+  "total": 500
+ }
+}

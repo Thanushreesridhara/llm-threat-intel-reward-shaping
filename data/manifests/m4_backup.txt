@@ -1,0 +1,1 @@
+f91ed507161ac3718dd42239b08321821b69bf31d8b4e49f14ae0e5cf728d7a2  m4_pools_ids.tar  (backup of data/m4/pools, deterministic tar kept outside the repository folder; ID lists stay local until M13)
