@@ -2,7 +2,7 @@
 
 Runs in the separate `.venv-embed` environment (sentence-transformers and torch only), on the GPU when it is free.
 Model: sentence-transformers/all-MiniLM-L6-v2 at a pinned commit. Counts pool candidates whose most similar test
-item has cosine similarity >= 0.85, 0.90 and 0.95, and writes the ids at the proposed threshold (0.90) to
+item has cosine similarity >= 0.85, 0.90 and 0.95, and writes the ids at the proposed threshold (0.85) to
 outputs/m4_draft/stage2b_flags.json, which `m4_pools.py` reads. Nothing is removed from a frozen pool.
 """
 
@@ -16,7 +16,7 @@ from sentence_transformers import SentenceTransformer
 
 ROOT = Path(__file__).resolve().parents[1]
 MODEL, REVISION = "sentence-transformers/all-MiniLM-L6-v2", "1110a243fdf4706b3f48f1d95db1a4f5529b4d41"
-THRESHOLDS, PROPOSED = (0.85, 0.90, 0.95), 0.90
+THRESHOLDS, PROPOSED = (0.85, 0.90, 0.95), 0.85
 
 
 def main():

@@ -62,6 +62,7 @@ def main() -> int:
                    help="keep only prompts of at most this many tokens (chat template included); for fitting a window")
     p.add_argument("--prompt-tokens-min", type=int, default=None,
                    help="keep only prompts of more than this many tokens (the complement of --prompt-tokens-max)")
+    p.add_argument("--attention-backend", default=None, help="vLLM attention backend, for example TRITON_ATTN (D59)")
     p.add_argument("--kv-cache-dtype", default=None, help="vLLM KV cache dtype, for example fp8 (D59); default bf16")
     args = p.parse_args()
 
@@ -75,7 +76,8 @@ def main() -> int:
     path = snapshot_download(model_id, revision=revision, local_files_only=True)
     llm = LLM(model=path, quantization=quantization, dtype="bfloat16", max_model_len=args.max_model_len,
               gpu_memory_utilization=args.gpu_mem_util, seed=42,
-              **({"kv_cache_dtype": args.kv_cache_dtype} if args.kv_cache_dtype else {}))
+              **({"kv_cache_dtype": args.kv_cache_dtype} if args.kv_cache_dtype else {}),
+              **({"attention_backend": args.attention_backend} if args.attention_backend else {}))
     tok = llm.get_tokenizer()
 
     precision = ("8-bit fp8 (vLLM dynamic)" if args.fsec_quant == "fp8" else "4-bit bnb") if fsec else "4-bit bnb"
@@ -87,8 +89,8 @@ def main() -> int:
         config["exemplars_sha256"] = exemplars.sha256()
     if args.max_model_len != MAX_MODEL_LEN:  # added only then, so earlier runs still resume
         config["max_model_len"] = args.max_model_len
-    for key in ("prompt_tokens_max", "prompt_tokens_min", "kv_cache_dtype"):  # added only when set, so hashes of
-        if getattr(args, key) is not None:  # earlier runs are unchanged
+    for key in ("prompt_tokens_max", "prompt_tokens_min", "kv_cache_dtype", "attention_backend"):
+        if getattr(args, key) is not None:  # added only when set, so hashes of earlier runs are unchanged
             config[key] = getattr(args, key)
     config_hash = hashlib.sha256(json.dumps(config, sort_keys=True).encode()).hexdigest()[:12]
     previous = args.out / "config.json"

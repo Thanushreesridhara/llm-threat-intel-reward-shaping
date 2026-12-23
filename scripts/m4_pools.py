@@ -34,7 +34,7 @@ OUT = ROOT / "outputs/m4_draft"
 STAGE2B = OUT / "stage2b_flags.json"
 RARE = {"reconnaissance", "impact", "lateral-movement"}  # pooled as one "rare-tactics" group (D60)
 FLOORS = {"sft": 40, "grpo": 200}  # rare-tactic ATT&CK items reserved for these pools before the holdout is drawn
-SIM_THRESHOLD = 0.90  # provisional (D60); also reported at 0.85 and 0.95
+SIM_THRESHOLD = 0.85  # fixed after the hand check (D63); also reported at 0.90 and 0.95
 PRIORITY = [name for name, _ in POOLS]
 
 
@@ -178,10 +178,34 @@ def cross_pool(pools, emb, thresholds=(0.85, 0.90, 0.95)):
     return counts, drop, within
 
 
-def draw_all(nvd, proc, excluded, seed):
+def conflicting(emb, selected_ids, candidates):
+    """Ids of `candidates` whose cosine similarity to any selected item is at least SIM_THRESHOLD."""
+    import numpy as np
+
+    matrix, index = emb
+    sel = [index[i] for i in selected_ids if i in index]
+    if not sel:
+        return set()
+    chosen = matrix[sel].astype(np.float32)
+    bad = set()
+    for start in range(0, len(candidates), 4000):
+        part = candidates[start : start + 4000]
+        known = [c for c in part if c["id"] in index]
+        if not known:
+            continue
+        x = matrix[[index[c["id"]] for c in known]].astype(np.float32)
+        best = (x @ chosen.T).max(axis=1)
+        bad |= {c["id"] for c, b in zip(known, best, strict=True) if b >= SIM_THRESHOLD}
+    return bad
+
+
+def draw_all(nvd, proc, emb, seed, extra_pools=()):
+    """Draw holdout, then the others in order; each later pool drops candidates within SIM_THRESHOLD of an earlier pool.
+
+    `extra_pools` are (name, ids) pairs of already-drawn items that rank before every pool (for example the temporal split).
+    """
     rng = random.Random(seed)
-    nvd = [i for i in nvd if i["id"] not in excluded]
-    proc = [i for i in proc if i["id"] not in excluded]
+    earlier = [i for _, ids in extra_pools for i in ids]
     reserved, taken = {}, set()
     rare = [p for p in proc if set(p["tactics"]) & RARE]
     for name in ("sft", "grpo"):  # the floor is reserved first, so the holdout draw cannot use these items up
@@ -194,6 +218,16 @@ def draw_all(nvd, proc, excluded, seed):
     pools = {}
     for name, size in POOLS:
         cap = int(CAP_SHARE * size)
+        if emb and earlier:
+            bad = conflicting(emb, earlier, left_n) | conflicting(emb, earlier, left_p)
+            bad |= conflicting(emb, earlier, reserved.get(name, []))
+            left_n = [i for i in left_n if i["id"] not in bad]
+            left_p = [i for i in left_p if i["id"] not in bad]
+            if name in reserved:  # drop conflicting floor items, then top the floor up from what is left
+                kept = [r for r in reserved[name] if r["id"] not in bad]
+                rare_left = [r for r in left_p if set(r["tactics"]) & RARE]
+                kept += draw(rng, rare_left, "label", FLOORS[name] - len(kept), int(CAP_SHARE * size))
+                reserved[name] = kept
         n_n = draw(rng, left_n, "label", size // 2, cap)
         extra = reserved.get(name, [])
         p_n = extra + draw(rng, left_p, "label", size - size // 2 - len(extra), cap)
@@ -201,6 +235,7 @@ def draw_all(nvd, proc, excluded, seed):
         left_n = [i for i in left_n if i["id"] not in ids_n]
         left_p = [i for i in left_p if i["id"] not in ids_p]
         pools[name] = {"nvd": n_n, "attack": p_n, "cap": cap}
+        earlier = earlier + [i["id"] for i in n_n + p_n]
     val = pools["validation"]
     rng2 = random.Random(seed + 1)
     for part in ("nvd", "attack"):
@@ -275,22 +310,17 @@ def main():
     )
 
     emb = load_embeddings()
-    excluded, rounds = set(), 0
-    pools = draw_all(pre, keep, excluded, SEED)
-    first_counts = None
+    pools = draw_all(pre, keep, None, SEED)
     if emb:
-        for rounds in range(1, 11):
-            counts, drop, within = cross_pool(pools, emb)
-            first_counts = first_counts or counts
-            if not drop:
-                break
-            excluded |= drop
-            pools = draw_all(pre, keep, excluded, SEED)
+        first_counts, _, _ = cross_pool(pools, emb)
+        pools = draw_all(pre, keep, emb, SEED)
+        counts, _, within = cross_pool(pools, emb)
         say(
-            f"Between-pool near-duplicate pairs before any exclusion, cosine at least 0.85 / 0.90 / 0.95: "
-            f"{first_counts[0.85]} / {first_counts[0.90]} / {first_counts[0.95]}; items replaced to remove the 0.90 pairs: "
-            f"{len(excluded)} in {rounds} round(s); pairs left at 0.90 between pools: {counts[0.90]}; "
-            f"pairs at 0.90 inside a pool (not removed): {within}"
+            f"Between-pool near-duplicate pairs when pools are drawn without the check, cosine at least 0.85 / 0.90 / 0.95: "
+            f"{first_counts[0.85]} / {first_counts[0.90]} / {first_counts[0.95]}. Each pool is drawn after removing "
+            f"candidates with cosine >= {SIM_THRESHOLD} to any item of an earlier pool (single pass, order holdout, "
+            f"validation, SFT, GRPO). Pairs left between pools at 0.85 / 0.90 / 0.95: {counts[0.85]} / {counts[0.90]} / "
+            f"{counts[0.95]}; pairs at {SIM_THRESHOLD} inside a pool (not removed): {within}"
         )
     else:
         say("Between-pool embedding check: NOT RUN (embeddings not written yet)")
