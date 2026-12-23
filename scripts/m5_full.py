@@ -30,7 +30,7 @@ import m5_pilot as P  # noqa: E402
 
 ROOT, OUT = P.ROOT, P.ROOT / "outputs/m5_full"
 SAMPLES, SEED_OFF, KEEP_MAX = 4, 100, 2
-STOP_USD = 25.0  # D68/D70: 1.5 x the approved estimate (about USD 3) or USD 25, whichever is higher
+STOP_USD = 25.0  # default for other stages (D70); the full arm B run pauses at USD 2 (--pause-usd)
 RPM = 20
 CHATTER = re.compile(r"instruction|the user|user asks|Kimi|only (the )?answer|need answer|I'll respond|we need to (output|respond)|answer only|output only|system prompt|pinned", re.I)
 # pre-registered fallback checks (set before the test run), on the pilot prompts arm B failed
@@ -68,7 +68,7 @@ class Pacer:
         time.sleep(max(0.0, slot - now))
 
 
-def send(arm: str, rows: list[dict], path: Path, label: str) -> int:
+def send(arm: str, rows: list[dict], path: Path, label: str, rpm: float = RPM, stop_usd: float = STOP_USD, watch: bool = False) -> int:
     key = os.environ.get("OPENROUTER_API_KEY")
     if not key:
         print("OPENROUTER_API_KEY is not set in the environment; nothing sent")
@@ -76,11 +76,28 @@ def send(arm: str, rows: list[dict], path: Path, label: str) -> int:
     OUT.mkdir(parents=True, exist_ok=True)
     done = {(d["id"], d["sample"]) for d in map(json.loads, path.read_text().splitlines())} if path.exists() else set()
     todo = [(r, s) for r in rows for s in range(SAMPLES) if (r["id"], s) not in done]
-    lock, pacer = threading.Lock(), Pacer(RPM)
+    lock, pacer = threading.Lock(), Pacer(rpm)
     state = {"spent": 0.0, "stop": None, "n": 0}
-    for f in OUT.glob("*.jsonl"):
-        state["spent"] += sum(json.loads(line).get("cost", 0.0) for line in f.read_text().splitlines())
-    print(f"{label}: {len(todo)} calls to send ({len(done)} already done); billed so far ${state['spent']:.4f}; pace {RPM}/min", flush=True)
+    if path.exists():  # cost of this run only (the fallback test has its own file)
+        state["spent"] = sum(json.loads(line).get("cost", 0.0) for line in path.read_text().splitlines())
+    attempts: collections.deque = collections.deque()  # (time, ok) of every request, for the 5-minute error rate
+    recent_fmt: collections.deque = collections.deque(maxlen=200)  # format-valid flag of the last 200 answered calls
+    print(f"{label}: {len(todo)} calls to send ({len(done)} already done); billed so far ${state['spent']:.4f}; pace {rpm}/min; pause at ${stop_usd:.2f}", flush=True)
+
+    def pause(reason: str):  # caller holds the lock; the first reason wins; nothing retries after it
+        if not state["stop"]:
+            state["stop"] = reason
+            (OUT / "PAUSED.txt").write_text(f"{time.strftime('%Y-%m-%d %H:%M:%S')} {label}: {reason}\n")
+            print(f"PAUSE: {reason}", flush=True)
+
+    def note_attempt(ok: bool):  # caller holds the lock
+        now = time.time()
+        attempts.append((now, ok))
+        while attempts and attempts[0][0] < now - 300:
+            attempts.popleft()
+        bad = sum(not a[1] for a in attempts)
+        if watch and len(attempts) >= 20 and bad / len(attempts) > 0.05:
+            pause(f"error rate {100 * bad / len(attempts):.1f}% over the last 5 minutes ({bad} of {len(attempts)} requests)")
 
     def one(task):
         row, sample = task
@@ -88,20 +105,22 @@ def send(arm: str, rows: list[dict], path: Path, label: str) -> int:
             with lock:
                 if state["stop"]:
                     return
-                if state["spent"] >= STOP_USD:
-                    state["stop"] = f"billed ${state['spent']:.3f} reached the stop line ${STOP_USD:.2f}"
+                if state["spent"] >= stop_usd:
+                    pause(f"billed ${state['spent']:.3f} reached the pause line ${stop_usd:.2f}")
                     return
             pacer.wait()
             began = time.time()
             resp = P.call(P.request_body(arm, row, sample, SEED_OFF), key)
             err = resp.get("error")
+            with lock:
+                note_attempt(err is None and "choices" in resp)
             if err is None and "choices" in resp:
                 break
             if err and err.get("status") in (429, 500, 502, 503, 504, -1) and attempt < 5:
-                time.sleep(20 * (attempt + 1))
+                time.sleep(min(300, 10 * 2**attempt))  # back-off: 10, 20, 40, 80, 160 s
                 continue
             with lock:
-                state["stop"] = f"{label} error on {row['id']}: {str(resp)[:300]}"
+                pause(f"{label} error on {row['id']} after {attempt + 1} tries: {str(resp)[:300]}")
             return
         msg, u = resp["choices"][0]["message"], resp.get("usage", {})
         rec = {"id": row["id"], "sample": sample, "arm": arm, "model_returned": resp.get("model"), "provider": resp.get("provider"),
@@ -113,6 +132,10 @@ def send(arm: str, rows: list[dict], path: Path, label: str) -> int:
         with lock:
             state["spent"] += rec["cost"]
             state["n"] += 1
+            if watch:
+                recent_fmt.append(P.judge_format(rec, P.ARMS[arm]["mode"]))
+                if len(recent_fmt) == 200 and sum(recent_fmt) / 200 < 0.85:
+                    pause(f"format-valid rate {100 * sum(recent_fmt) / 200:.1f}% over the last 200 calls (limit 85%)")
             with open(path, "a") as f:
                 f.write(json.dumps(rec) + "\n")
             if state["n"] % 200 == 0:
@@ -120,7 +143,7 @@ def send(arm: str, rows: list[dict], path: Path, label: str) -> int:
 
     with ThreadPoolExecutor(6) as pool:
         list(pool.map(one, todo))
-    print(f"{label}: finished {state['n']} calls; billed so far ${state['spent']:.4f}")
+    print(f"{label}: finished {state['n']} calls; billed ${state['spent']:.4f}")
     if state["stop"]:
         print(f"STOP: {state['stop']}; waiting for the owner")
         return 2
@@ -251,13 +274,15 @@ def main() -> int:
     ap.add_argument("--go-f", action="store_true")
     ap.add_argument("--finalize", action="store_true")
     ap.add_argument("--audit", type=int)
+    ap.add_argument("--rpm", type=float, default=60.0)
+    ap.add_argument("--pause-usd", type=float, default=2.0)
     a = ap.parse_args()
     if a.test_fallback:
         return test_fallback(True)
     if a.score_fallback:
         return test_fallback(False)
     if a.go_b:
-        return send("B", all_rows(), OUT / "arm_B.jsonl", "arm B full")
+        return send("B", all_rows(), OUT / "arm_B.jsonl", "arm B full", rpm=a.rpm, stop_usd=a.pause_usd, watch=True)
     if a.go_f:
         if (OUT / "fallback_result.txt").read_text().strip() != "pass":
             print("the fallback test did not pass; no fallback run")

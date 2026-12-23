@@ -260,6 +260,13 @@ def build_trace(rec: dict, mode: str) -> str:
     return f"<think>\n{rec['reasoning'].strip()}\n</think>\n\n{answer}" if rec["reasoning"].strip() else answer
 
 
+def judge_format(rec: dict, mode: str) -> bool:
+    """Strict format check only (no tokenizer needed), for the live watch of a long run."""
+    from ctirl.rewards import format as fmt
+
+    return fmt.reward_format(build_trace(rec, mode)) == fmt.VALID
+
+
 def judge(rec: dict, row: dict, mode: str, tok, sets) -> dict:
     from ctirl.rewards import format as fmt
     from ctirl.rewards.parsing import primary_id
