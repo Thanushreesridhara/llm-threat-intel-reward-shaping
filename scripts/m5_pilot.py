@@ -227,7 +227,10 @@ def go(arms: str) -> int:
 
 _ID_ATTACK = re.compile(r"(?<![A-Za-z0-9])T\d{4}(?:\.\d{3})?(?![A-Za-z0-9]|\.\d)")
 _TACTIC_LEAK = re.compile(r"\b(stealth|defen[sc]e[- ]impairment)\b", re.IGNORECASE)
-_TACTIC_ID = re.compile(r"\bTA\d{4}\b")
+_TACTIC_ID = re.compile(r"\bTA0\d{3}\b")  # ATT&CK tactic IDs only; D72 fix: `TA2541` (a threat-actor name) was a false positive of r"TA\d{4}"
+# D72 rules. Version meta-talk: the think block talks about the pinned version instead of the text.
+_META = re.compile(r"v?17\.1\b|CWE[ -]?4\.17|\bpinned\b|exists? in (the )?(v\d|ATT&CK|CWE|pinned|this|current|given|version)|\b(in|under|for|per) (the )?(pinned|current|given) (version|release|set)\b", re.IGNORECASE)
+COPY_WORDS = 6  # a run of this many words taken verbatim from the teacher instructions counts as copying
 
 
 def pinned_sets():
@@ -249,6 +252,33 @@ def leakage(think: str, all_ids: set, tactic_ids: set) -> list[str]:
     found += [f"tactic:{m.lower()}" for m in _TACTIC_LEAK.findall(think)]
     found += [f"tactic-id:{m}" for m in _TACTIC_ID.findall(think) if m not in tactic_ids]
     return found
+
+
+def _words(text: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+(?:['.-][a-z0-9]+)*", text.lower())
+
+
+_instr_cache: dict[tuple, set] = {}
+
+
+def instruction_ngrams(mode: str, n: int = COPY_WORDS) -> set:
+    """All n-word runs in the teacher instructions for this mode: the system prompt plus the task and format wording (no item text)."""
+    from ctirl.data.prompts import ATTACK_TASK, CWE_TASK, EXAMPLES, FORMAT
+
+    if (mode, n) not in _instr_cache:
+        system = TEACHER_SYSTEM_NATIVE if mode == "native" else TEACHER_SYSTEM_NONTHINK
+        grams = set()
+        for part in (system, CWE_TASK.replace("{text}", ""), ATTACK_TASK.replace("{text}", ""), FORMAT.format(example=EXAMPLES["cwe"])):
+            w = _words(part)
+            grams |= {tuple(w[i : i + n]) for i in range(len(w) - n + 1)}
+        _instr_cache[(mode, n)] = grams
+    return _instr_cache[(mode, n)]
+
+
+def copies_instruction(think: str, mode: str, n: int = COPY_WORDS) -> bool:
+    w = _words(think)
+    grams = instruction_ngrams(mode, n)
+    return any(tuple(w[i : i + n]) in grams for i in range(len(w) - n + 1))
 
 
 def build_trace(rec: dict, mode: str) -> str:
@@ -286,10 +316,12 @@ def judge(rec: dict, row: dict, mode: str, tok, sets) -> dict:
         "length_finish": rec["finish"] == "length",
         "think_tokens": len(tok.encode(think_text)) if think_text else 0,
         "leak": leakage(think_text, all_ids, tactic_ids),
+        "copy": copies_instruction(think_text, mode),
+        "meta": bool(_META.search(think_text)),
         "trace": trace,
     }
     out["short"] = 0 < out["think_tokens"] <= THINK_LIMIT
-    out["kept"] = out["format"] and out["valid_id"] and out["exact"] and out["short"] and not out["length_finish"] and not out["leak"]
+    out["kept"] = out["format"] and out["valid_id"] and out["exact"] and out["short"] and not out["length_finish"] and not out["leak"] and not out["copy"] and not out["meta"]
     return out
 
 

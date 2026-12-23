@@ -37,6 +37,16 @@ CHATTER = re.compile(r"instruction|the user|user asks|Kimi|only (the )?answer|ne
 FALLBACK_MIN_FORMAT, FALLBACK_MAX_CHATTER, FALLBACK_MAX_LENGTH, FALLBACK_MIN_COVER = 0.90, 0.10, 0.02, 0.10
 
 
+def _prompt_version() -> str:
+    from ctirl.data.prompts import ATTACK_TASK, CWE_TASK, FORMAT
+
+    h = hashlib.sha256((P.TEACHER_SYSTEM_NONTHINK + CWE_TASK + ATTACK_TASK + FORMAT).encode()).hexdigest()[:12]
+    return f"teacher-nonthink-v1-{h}"  # the prompt sent in the arm B run (D70); any later teacher prompt gets a new label
+
+
+PROMPT_VERSION = _prompt_version()
+
+
 def all_rows() -> list[dict]:
     from m4_dedup import load_nvd
     from m4_pools import procedures
@@ -210,7 +220,7 @@ def pick(rows):
             if j["kept"] and (tag == "B" or not any(t["teacher"] == "B" for t in per[r["id"]])) and len(per[r["id"]]) < KEEP_MAX:
                 if j["trace"] in {t["trace"] for t in per[r["id"]]}:
                     continue
-                t = {"id": r["id"], "sample": r["sample"], "teacher": tag, "model": r["model_returned"], "trace": j["trace"], "think_tokens": j["think_tokens"], "chatter": j["chatter"]}
+                t = {"id": r["id"], "sample": r["sample"], "teacher": tag, "model": r["model_returned"], "trace": j["trace"], "think_tokens": j["think_tokens"], "chatter": j["chatter"], "prompt_version": PROMPT_VERSION}
                 per[r["id"]].append(t)
                 traces.append(t)
     return by, traces, per, jb, jf

@@ -20,7 +20,7 @@ The research reasoning stays in its own documents. Read them for the why:
 | M2 | Reward functions, answer schema, tests | done ([reports/M2.md](../reports/M2.md)) |
 | M3 | Evaluation harness, baselines B1 and B2, reference model | done ([reports/M3.md](../reports/M3.md)) |
 | M4 | Data layer, dedup, five pools, freeze | done, frozen, tag `m4-freeze` ([reports/M4.md](../reports/M4.md)) |
-| M5 | Teacher traces | pilot done ([reports/M5_pilot.md](../reports/M5_pilot.md)); fallback test started; full run **planned** until the test result is read |
+| M5 | Teacher traces | done: pilot ([reports/M5_pilot.md](../reports/M5_pilot.md)), full arm B run ([reports/M5_full.md](../reports/M5_full.md)), trace set frozen ([reports/M5_freeze.md](../reports/M5_freeze.md)). The recovery test for broad labels is skipped until the prompt wording is decided |
 | M6 | Model A (supervised fine-tuning) | **planned** |
 | M7 | Control arms B' and B'' (GRPO) | **planned** |
 | M8 | Model C (GRPO with the ontology reward) | **planned** |
@@ -294,6 +294,12 @@ A trace is kept only if all of these are true:
 
 A plain-English use of the word "stealth" also counts as a leak under rule 6. The report counts it separately.
 
+Since D72, two more rules reject a trace:
+- The think block copies a run of 6 or more words from the teacher instructions.
+- The think block talks about the version (`v17.1`, `CWE 4.17`, `pinned`, "exists in ...").
+
+The unknown tactic ID rule now matches `TA0` and three digits only. The name `TA2541` is a threat actor, not a tactic.
+
 ### 7.4 Provider and data terms
 - Route: OpenRouter, with one named provider, DeepInfra. The endpoints are `deepinfra/fp8` (DeepSeek models) and `deepinfra/bf16` (Kimi).
 - Request flags: `provider.only` with one endpoint, `allow_fallbacks=false`, `data_collection=deny`, `zdr=true`, `enforce_distillable_text=true`, `require_parameters=true`.
@@ -337,7 +343,9 @@ Findings:
   - `--finalize`
   - `--audit N`
 - Both scripts append every call to a JSONL file under `outputs/`. A restart skips finished calls.
-- Outputs are local. They are not in the repository.
+- `scripts/m5_freeze.py` re-scores arm B with the D72 rules, reports coverage and freezes the trace set. `--check` verifies the hash.
+- `scripts/m5_audit.py --select` builds the 100-trace audit set and the 30-trace file for the owner's independent read.
+- Outputs are local. They are not in the repository. Only counts and the hash are committed.
 
 ## 8. The M5 cascade
 
@@ -358,7 +366,7 @@ flowchart TD
     NT --> AUD
 ```
 
-State on 2026-12-23: the fallback test is running. The full run is **planned**. Nobody has made a full-run call.
+State on 2026-12-23: the arm B run is done and the trace set is frozen (D72). The V4 Pro fallback failed its test and does not run. The recovery test for broad labels is skipped, because "most specific" is in the student prompt. The 2,658 frozen traces cover 1,397 of 2,000 prompts.
 
 Fallback test (D70):
 - Model: V4 Pro 0813 (`deepinfra/fp8`) with arm B's exact prompt and settings.
@@ -414,6 +422,8 @@ GRPO arms (M7, M8, M9):
 - Phase 2A (iterated self-training) and Phase 2B (bounded recipe search) start only on the owner's go. The owner approves every round. Diagnostics, strata and F1 to F5 statistics for Phase 2 come from Dev-Select only.
 - Phase 2B needs a relative-step rule for the ontology weights. The 0.10 minimum step makes `w_tactic` (0.05) impossible to lower. The team proposes the rule at M15 before it implements anything.
 - Sealed pools are evaluated once more at the end of Phase 2, on archived checkpoints.
+- M10 also reports accuracy split by gold label type: parent-level (the label has children in the pinned graph) or leaf. The split is per family and per system (D72). It matters because the SFT traces cover broad labels less well.
+- The M7 plan (seeds, prompts per step, wall-clock time) is a proposal in [reports/M7_plan.md](../reports/M7_plan.md). It waits for the owner's approval.
 
 ## 11. Rules that bind every step
 
@@ -434,12 +444,12 @@ The numbers below are from that run, on the text of this commit.
 
 | Measure | Counted | At or under the limit | Share | Over the limit |
 |---|---|---|---|---|
-| Descriptive sentences, limit 25 words | 373 | 371 | 99.5% | 2 |
+| Descriptive sentences, limit 25 words | 388 | 386 | 99.5% | 2 |
 | Procedure steps, limit 20 words | 9 | 8 | 88.9% | 1 |
 
 Lines over the limit:
 - Line 39, 30 words: the question sentence in section 2 ("Does a reward that gives partial credit ...").
-- Line 388, 40 words: the audit checklist sentence in section 8 ("The checklist has six points: ...").
+- Line 396, 40 words: the audit checklist sentence in section 8 ("The checklist has six points: ...").
 - Line 293, 22 words, a procedure step: keep rule 6 in section 7.3.
 
 How the script counts:

@@ -1,0 +1,11 @@
+{
+ "file": "outputs/m5_full/sft_traces_v1.jsonl (local, not committed)",
+ "sha256": "bda30d450e5965b6624994903ba95110b92347f80bfd255c063349c6c18b1519",
+ "traces": 2658,
+ "prompts_with_trace": 1397,
+ "prompts_without_trace": 603,
+ "teacher": "deepseek/deepseek-v4.1-flash-1214 via deepinfra/fp8, reasoning off (arm B)",
+ "prompt_version": "teacher-nonthink-v1-0ef7583f0bd4",
+ "rules": "D68 keep rules, D72 TA pattern fix, D72 instruction-copy rule (6-word run), D72 version meta-talk rule",
+ "max_traces_per_prompt": 2
+}
