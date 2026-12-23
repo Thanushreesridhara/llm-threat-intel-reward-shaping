@@ -251,6 +251,8 @@ def draw_all(nvd, proc, emb, seed, extra_pools=(), temporal=None):
                 rare_left = [r for r in left_p if set(r["tactics"]) & RARE]
                 kept += draw(rng, rare_left, "label", FLOORS[name] - len(kept), int(CAP_SHARE * size))
                 reserved[name] = kept
+                topped = {r["id"] for r in kept}  # the topped-up items must not be drawn again below
+                left_p = [i for i in left_p if i["id"] not in topped]
         n_n = draw(rng, left_n, "label", size // 2, cap)
         extra = reserved.get(name, [])
         p_n = extra + draw(rng, left_p, "label", size - size // 2 - len(extra), cap)
@@ -460,6 +462,28 @@ def main():
                 {k: i.get(k) for k in ("id", "label", "group", "source_flag", "newest_source", "created")}
                 for i in pools["temporal"]["attack"] + pools["temporal"]["nvd"]
             ],
+            indent=1,
+        )
+    )
+    import hashlib
+
+    def full(i, nvd_item):
+        row = {"id": i["id"], "label": i["label"], "text_sha256": hashlib.sha256(i["text"].encode()).hexdigest()}
+        if nvd_item:
+            row |= {"published": i["published"], "roots": roots[i["label"]]}
+        else:
+            row |= {"tactics": i["tactics"], "group": group_of(i)}
+        for k in ("dev", "source_flag", "newest_source", "created"):
+            if k in i:
+                row[k] = i[k]
+        return row
+
+    (OUT / "pools_full.json").write_text(
+        json.dumps(
+            {
+                n: {"nvd": [full(i, True) for i in p["nvd"]], "attack": [full(i, False) for i in p["attack"]]}
+                for n, p in pools.items()
+            },
             indent=1,
         )
     )
