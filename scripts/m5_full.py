@@ -165,9 +165,11 @@ def test_fallback(send_calls: bool) -> int:
     cover = covered / len(failed)
     cost = sum(r["cost"] for r, _ in js)
     chat_kept = sum(j["chatter"] for _, j in js if j["kept"])
+    leak = sum(bool(j["leak"]) for _, j in js) / n  # reported beside the checks; not part of the pre-registered pass rule
     print(f"fallback test: V4 Pro 0813, arm B's exact prompt, {len(failed)} prompts B failed in the pilot, {n} calls, billed ${cost:.4f}")
     print(f"  exact-match yield {100 * exact:.1f}% of calls; kept {kept_calls} calls ({100 * kept_calls / n:.1f}%); prompts with at least one kept trace {covered} of {len(failed)} ({100 * cover:.1f}%)")
     print(f"  format valid {100 * fmt:.1f}% (need >= {100 * FALLBACK_MIN_FORMAT:.0f}%); chatter {100 * chat:.1f}% (need <= {100 * FALLBACK_MAX_CHATTER:.0f}%); length finish {100 * length:.1f}% (need <= {100 * FALLBACK_MAX_LENGTH:.0f}%); cover {100 * cover:.1f}% (need >= {100 * FALLBACK_MIN_COVER:.0f}%); chatter among kept {chat_kept} of {kept_calls}")
+    print(f"  post-version leakage in the think block {100 * leak:.1f}% of calls ({sum(bool(j['leak']) for _, j in js)} of {n}); triggers {dict(collections.Counter(x.split(':')[0] + ':' + x.split(':')[1] for _, j in js for x in j['leak']).most_common(6))}")
     ok = fmt >= FALLBACK_MIN_FORMAT and chat <= FALLBACK_MAX_CHATTER and length <= FALLBACK_MAX_LENGTH and cover >= FALLBACK_MIN_COVER
     print("  FALLBACK " + ("PASSES" if ok else "FAILS"))
     (OUT / "fallback_result.txt").write_text("pass\n" if ok else "fail\n")

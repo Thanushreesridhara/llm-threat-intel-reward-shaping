@@ -3,7 +3,7 @@
 This document describes the project as it stands after the M5 pilot (2026-12-23).
 It tells you what exists, what is running, and what is planned.
 Every part that is not built yet carries the word **planned**.
-The text follows ASD-STE100 Simplified Technical English at about 80%. Section 12 lists where it does not.
+The text follows ASD-STE100 Simplified Technical English in part. Section 12 gives the measured sentence lengths and lists where the text does not follow the rules.
 
 The research reasoning stays in its own documents. Read them for the why:
 - [docs/design.md](design.md): the question, the arms, the data and the safeguards.
@@ -429,11 +429,30 @@ GRPO arms (M7, M8, M9):
 
 ## 12. Where this document does not meet ASD-STE100
 
-- The text uses terms that STE does not list. The glossary below defines each one once.
-- Some sentences carry a long identifier, a path or a flag. These stay character for character, so some lines run past the word limit.
-- Some descriptive sentences are longer than 25 words in the tables. A table cell is not a sentence, but a few cells hold full clauses.
-- Section 5 and section 8 use "must" and "can" for rules and ability. A strict STE check can flag a few verbs and nouns that are not in the approved dictionary (for example "back-off", "dedup", "resumable").
-- No tool checked the text. The 80% target is the author's own estimate.
+`scripts/ste_check.py` measures sentence length. Run `.venv/bin/python scripts/ste_check.py docs/ARCHITECTURE.md`.
+The numbers below are from that run, on the text of this commit.
+
+| Measure | Counted | At or under the limit | Share | Over the limit |
+|---|---|---|---|---|
+| Descriptive sentences, limit 25 words | 373 | 371 | 99.5% | 2 |
+| Procedure steps, limit 20 words | 9 | 8 | 88.9% | 1 |
+
+Lines over the limit:
+- Line 39, 30 words: the question sentence in section 2 ("Does a reward that gives partial credit ...").
+- Line 388, 40 words: the audit checklist sentence in section 8 ("The checklist has six points: ...").
+- Line 293, 22 words, a procedure step: keep rule 6 in section 7.3.
+
+How the script counts:
+- A numbered list item is a procedure step. Paragraphs and bullet items hold descriptive sentences.
+- It skips code blocks (including the Mermaid diagrams), tables and headings. Table cells are therefore not measured.
+- A text span in backticks counts as one word. A link counts as its link text.
+- The 9 numbered items are 3 dedup stages in section 6 and 6 keep rules in section 7.3. The keep rules state conditions, not actions. The script counts them as steps because the rule names numbered lists.
+
+What the script does not measure, and what this document does not meet:
+- The script does not check the approved STE vocabulary, voice or tense, or one idea per sentence. Nobody measured these. The earlier claim of "about 80%" is withdrawn. It was an estimate and no measure supports it.
+- Some words are not in the STE dictionary, for example "dedup", "resumable" and "back-off".
+- Some sentences use passive voice, for example "is frozen" and "is kept".
+- The glossary defines the project terms, not these words.
 
 ## 13. Glossary
 
