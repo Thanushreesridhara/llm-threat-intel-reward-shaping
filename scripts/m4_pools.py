@@ -35,7 +35,11 @@ STAGE2B = OUT / "stage2b_flags.json"
 RARE = {"reconnaissance", "impact", "lateral-movement"}  # pooled as one "rare-tactics" group (D60)
 FLOORS = {"sft": 40, "grpo": 200}  # rare-tactic ATT&CK items reserved for these pools before the holdout is drawn
 SIM_THRESHOLD = 0.85  # fixed after the hand check (D63); also reported at 0.90 and 0.95
-PRIORITY = [name for name, _ in POOLS]
+PRIORITY = ["holdout", "temporal", "validation", "sft", "grpo"]  # the temporal split ranks after the holdout (D64)
+TEMPORAL_ATTACK = {"changed": (180, 3), "unchanged": (192, 3), "new": (78, 4)}  # group: (target, cap per technique)
+TEMPORAL_NVD = (150, 4)  # target, cap per CWE (3% of 150, rounded down)
+GROUP = {"technique with changed tactic set (195)": "changed", "technique unchanged (468)": "unchanged",
+         "technique new since v17.1": "new"}
 
 
 def procedures():
@@ -141,7 +145,12 @@ def load_embeddings():
     import numpy as np
 
     index = {i: k for k, i in enumerate(json.loads(ids.read_text()))}
-    return np.load(f), index
+    matrix = np.load(f)
+    tf, tids = OUT / "temporal_embeddings.npy", OUT / "temporal_embedding_ids.json"
+    if tf.exists() and tids.exists():  # temporal ATT&CK candidates are appended after the pool candidates
+        index |= {i: len(index) + k for k, i in enumerate(json.loads(tids.read_text()))}
+        matrix = np.concatenate([matrix, np.load(tf)])
+    return matrix, index
 
 
 def cross_pool(pools, emb, thresholds=(0.85, 0.90, 0.95)):
@@ -199,7 +208,21 @@ def conflicting(emb, selected_ids, candidates):
     return bad
 
 
-def draw_all(nvd, proc, emb, seed, extra_pools=()):
+def draw_temporal(rng, temporal, emb, earlier):
+    """Temporal split: ATT&CK groups with a cap per technique, NVD with a cap per CWE; candidates near an earlier item go."""
+    cand = temporal["attack"] + temporal["nvd"]
+    bad = conflicting(emb, earlier, cand) if emb and earlier else set()
+    attack = []
+    for group, (target, cap) in TEMPORAL_ATTACK.items():
+        items = [i for i in temporal["attack"] if i["group"] == group and i["id"] not in bad]
+        by = collections.Counter(i["label"] for i in items)
+        attack += draw(rng, items, "label", min(target, sum(min(cap, n) for n in by.values())), cap)
+    target, cap = TEMPORAL_NVD
+    nvd = draw(rng, [i for i in temporal["nvd"] if i["id"] not in bad], "label", target, cap)
+    return {"nvd": nvd, "attack": attack, "cap": "3 (4 for new techniques) per technique, 4 per CWE", "removed_near_earlier": len(bad)}
+
+
+def draw_all(nvd, proc, emb, seed, extra_pools=(), temporal=None):
     """Draw holdout, then the others in order; each later pool drops candidates within SIM_THRESHOLD of an earlier pool.
 
     `extra_pools` are (name, ids) pairs of already-drawn items that rank before every pool (for example the temporal split).
@@ -236,6 +259,9 @@ def draw_all(nvd, proc, emb, seed, extra_pools=()):
         left_p = [i for i in left_p if i["id"] not in ids_p]
         pools[name] = {"nvd": n_n, "attack": p_n, "cap": cap}
         earlier = earlier + [i["id"] for i in n_n + p_n]
+        if name == "holdout" and temporal:
+            pools["temporal"] = draw_temporal(random.Random(seed + 2), temporal, emb, earlier)
+            earlier = earlier + [i["id"] for i in pools["temporal"]["nvd"] + pools["temporal"]["attack"]]
     val = pools["validation"]
     rng2 = random.Random(seed + 1)
     for part in ("nvd", "attack"):
@@ -310,10 +336,21 @@ def main():
     )
 
     emb = load_embeddings()
-    pools = draw_all(pre, keep, None, SEED)
+    tflags = set(json.loads((OUT / "temporal_flags.json").read_text()))
+    t_attack = []
+    for r in map(json.loads, open(OUT / "temporal_candidates.jsonl")):
+        if r["id"] not in tflags:
+            t_attack.append(r | {"group": GROUP[r["kind"]]})
+    t_nvd = [n | {"source_flag": "published after cutoff"} for n in nvd_ok if n["published"] >= CUTOFF]
+    temporal = {"attack": t_attack, "nvd": t_nvd}
+    say(
+        f"Temporal candidates: ATT&CK {len(t_attack)} (after stage 2b at {SIM_THRESHOLD}: {len(tflags)} removed), "
+        f"NVD {len(t_nvd)}"
+    )
+    pools = draw_all(pre, keep, None, SEED, temporal=temporal)
     if emb:
         first_counts, _, _ = cross_pool(pools, emb)
-        pools = draw_all(pre, keep, emb, SEED)
+        pools = draw_all(pre, keep, emb, SEED, temporal=temporal)
         counts, _, within = cross_pool(pools, emb)
         say(
             f"Between-pool near-duplicate pairs when pools are drawn without the check, cosine at least 0.85 / 0.90 / 0.95: "
@@ -325,17 +362,31 @@ def main():
     else:
         say("Between-pool embedding check: NOT RUN (embeddings not written yet)")
 
-    say("\n## Pools (draft; seed 42; drawn in the order holdout, validation, SFT, GRPO)")
-    for name, size in POOLS:
+    g17x = g17
+    g19x = load_attack_graph(RAW / ATTACK["19.2"])
+    g20x = load_attack_graph(RAW / ATTACK["20.1"])
+    live = lambda g: {n for n, d in g.nodes(data=True) if not (d["revoked"] or d["x_mitre_deprecated"])}  # noqa: E731
+    a17, a19, a20 = live(g17x), live(g19x), live(g20x)
+    changed = {n for n in a17 if n in a19 and g19x.nodes[n]["tactics"] != g17x.nodes[n]["tactics"]}
+    unchanged = {n for n in a17 if n in a20 and g20x.nodes[n]["tactics"] == g17x.nodes[n]["tactics"]}
+
+    def group_of(item):
+        if item.get("group"):
+            return item["group"]
+        return "changed" if item["label"] in changed else ("unchanged" if item["label"] in unchanged else "other")
+
+    say("\n## Pools (draft; seed 42; order holdout, temporal, validation, SFT, GRPO; similarity threshold 0.85)")
+    for name in PRIORITY:
         p = pools[name]
+        size = len(p["nvd"]) + len(p["attack"])
         n_c = collections.Counter(i["label"] for i in p["nvd"])
         a_c = collections.Counter(i["label"] for i in p["attack"])
         top = n_c.most_common(1)[0]
         top10 = sum(c for _, c in n_c.most_common(10)) / size
         rare_n = sum(bool(set(i["tactics"]) & RARE) for i in p["attack"])
         say(
-            f"\n### {name}: target {size}, drawn {len(p['nvd']) + len(p['attack'])} (NVD {len(p['nvd'])}, ATT&CK {len(p['attack'])}); "
-            f"cap {p['cap']} per CWE / per technique"
+            f"\n### {name}: drawn {size} (NVD {len(p['nvd'])}, ATT&CK {len(p['attack'])}); "
+            f"cap {p['cap']}" + (" per CWE / per technique" if isinstance(p["cap"], int) else "")
         )
         say(
             f"- CWE labels used {len(n_c)}; largest {top[0]} {top[1]} ({top[1] / size:.1%} of the pool); top 10 hold {top10:.1%}"
@@ -344,8 +395,16 @@ def main():
         tac = collections.Counter(t for i in p["attack"] for t in i["tactics"])
         say(f"- ATT&CK items in the rare-tactics group (any of reconnaissance, impact, lateral-movement): {rare_n}")
         say(
-            "- ATT&CK items per tactic (multi-tactic techniques count once per tactic): "
+            "- ATT&CK items per tactic (multi-tactic techniques count once per tactic"
+            + ("; gold tactics as in v20.1" if name == "temporal" else "; tactics as in v17.1")
+            + "): "
             + ", ".join(f"{t} {c}" for t, c in tac.most_common())
+        )
+        grp = collections.Counter(group_of(i) for i in p["attack"])
+        gt = {g: len({i["label"] for i in p["attack"] if group_of(i) == g}) for g in grp}
+        say(
+            "- ATT&CK items per technique group (tactic-changed / unchanged / new since v17.1 / other): "
+            + ", ".join(f"{g} {c} on {gt[g]} techniques" for g, c in grp.most_common())
         )
         br = collections.Counter(r for i in p["nvd"] for r in roots[i["label"]])
         say(
@@ -355,6 +414,18 @@ def main():
         if name == "validation":
             d = collections.Counter(i["dev"] for part in ("nvd", "attack") for i in p[part])
             say(f"- Dev-Select {d['Dev-Select']}, Dev-Accept {d['Dev-Accept']}")
+        if name == "temporal":
+            sf = collections.Counter(i["source_flag"] for i in p["attack"])
+            say(f"- ATT&CK items by newest cited source: {dict(sf)}; candidates removed for similarity to the holdout: {p['removed_near_earlier']}")
+            after = [i for i in p["attack"] if i["source_flag"] == "after"]
+            say(
+                f"- SECONDARY ROW, newest cited source on or after {CUTOFF}: {len(after)} drawn ATT&CK items "
+                f"(of {sum(r['source_flag'] == 'after' for r in t_attack)} candidates); per group "
+                + ", ".join(f"{g} {c}" for g, c in collections.Counter(i["group"] for i in after).most_common())
+                + "; per tactic "
+                + ", ".join(f"{t} {c}" for t, c in collections.Counter(t for i in after for t in i["tactics"]).most_common())
+            )
+            say(f"- Technique intervals: {len(a_c)} techniques carry the {len(p['attack'])} ATT&CK items; intervals are over techniques as well as items (D62)")
     hold = collections.Counter(t for i in pools["holdout"]["attack"] for t in i["tactics"])
     say("\n## Reporting rule (D60)")
     say(
@@ -365,25 +436,37 @@ def main():
     say(
         f"Rare-tactics group size in the holdout: {sum(bool(set(i['tactics']) & RARE) for i in pools['holdout']['attack'])}"
     )
-    all_t = collections.Counter(t for pl in pools.values() for i in pl["attack"] for t in i["tactics"])
-    say("\n## Across all pools")
+    trained = [n for n in PRIORITY if n != "temporal"]
+    all_t = collections.Counter(t for n in trained for i in pools[n]["attack"] for t in i["tactics"])
+    say("\n## Across the four pools (temporal split excluded)")
     say("ATT&CK items per tactic: " + ", ".join(f"{t} {c}" for t, c in all_t.most_common()))
-    used_cwe = {i["label"] for pl in pools.values() for i in pl["nvd"]}
-    used_tech = {i["label"] for pl in pools.values() for i in pl["attack"]}
+    used_cwe = {i["label"] for n in trained for i in pools[n]["nvd"]}
+    used_tech = {i["label"] for n in trained for i in pools[n]["attack"]}
     say(
         f"CWE labels available {len({n['label'] for n in pre})}, used {len(used_cwe)}; techniques with an eligible example "
         f"{len({p['label'] for p in keep})}, used {len(used_tech)}"
     )
-    inter = [{i["id"] for part in ("nvd", "attack") for i in pools[n][part]} for n, _ in POOLS]
+    inter = [{i["id"] for part in ("nvd", "attack") for i in pools[n][part]} for n in PRIORITY]
     say(
-        "Pairwise id overlaps between pools (must be 0): "
+        "Pairwise id overlaps between pools, temporal split included (must be 0): "
         + str(sum(len(a & b) for k, a in enumerate(inter) for b in inter[k + 1 :]))
     )
-    temporal = {n["id"] for n in nvd_ok if n["published"] >= CUTOFF}
-    say("Pool items that are temporal-split CVEs (must be 0): " + str(len(temporal & set().union(*inter))))
+    cves = {n["id"] for n in nvd_ok if n["published"] >= CUTOFF}
+    in_pools = {i["id"] for n in trained for i in pools[n]["nvd"]}
+    say("Pool items that are temporal-split CVEs (must be 0): " + str(len(cves & in_pools)))
+    (OUT / "temporal_draft.json").write_text(
+        json.dumps(
+            [
+                {k: i.get(k) for k in ("id", "label", "group", "source_flag", "newest_source", "created")}
+                for i in pools["temporal"]["attack"] + pools["temporal"]["nvd"]
+            ],
+            indent=1,
+        )
+    )
     (OUT / "pools_draft.json").write_text(
         json.dumps(
-            {n: {k: [i["id"] for i in v] for k, v in p.items() if k != "cap"} for n, p in pools.items()}, indent=1
+            {n: {k: [i["id"] for i in v] for k, v in p.items() if k in ("nvd", "attack")} for n, p in pools.items()},
+            indent=1,
         )
     )
     text = "\n".join(out)

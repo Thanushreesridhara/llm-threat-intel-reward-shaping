@@ -28,7 +28,8 @@ def main():
     best = (c @ t.T).max(dim=1).values.cpu()
     print(f"test items {len(tests)}; temporal candidates {len(cands)}")
     print({f">={x}": int((best >= x).sum()) for x in (0.85, 0.90, 0.95)})
-    (OUT / "temporal_flags.json").write_text(json.dumps([r["id"] for r, b in zip(cands, best, strict=True) if b >= 0.85]))
+    flagged = [r["id"] for r, b in zip(cands, best, strict=True) if b >= 0.85]
+    (OUT / "temporal_flags.json").write_text(json.dumps(flagged))
     np.save(OUT / "temporal_embeddings.npy", c.cpu().to(torch.float16).numpy())
     (OUT / "temporal_embedding_ids.json").write_text(json.dumps([r["id"] for r in cands]))
 
