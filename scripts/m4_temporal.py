@@ -44,6 +44,7 @@ def relations(version):
         ):
             text = re.sub(r"\s+", " ", LINK.sub(r"\1", re.sub(r"\(Citation: [^)]*\)", "", o["description"]))).strip()
             out[o["id"]] = {
+                "id": o["id"],
                 "text": text,
                 "tech": ext[o["target_ref"]],
                 "source": ext.get(o["source_ref"], "?"),
