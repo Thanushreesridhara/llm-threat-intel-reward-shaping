@@ -1,54 +1,61 @@
-"""M5 teacher-trace pilot on OpenRouter (D67). Default is a dry run: no network, no key read.
+"""M5 teacher-trace pilot on OpenRouter, four arms (D68). Default is a dry run: no network, the key is not read.
 
-  m5_pilot.py                 dry run: build the 40 prompts, count tokens, print the worst-case cost
-  m5_pilot.py --go            send the pilot (needs OPENROUTER_API_KEY in the environment; never printed or logged)
-  m5_pilot.py --score         score saved answers and print yield, cost per kept trace and the full-run projection
+  m5_pilot.py                    dry run: build the 200 stratified prompts, count tokens, print the worst-case cost
+  m5_pilot.py --go [--arms BADC] send the pilot (needs OPENROUTER_API_KEY in the environment; never printed or logged)
+  m5_pilot.py --score            score saved answers, print the per-arm tables and the cascade estimate
+  m5_pilot.py --read ARM         print 20 random traces of one arm for the hand read
 
-Only SFT-pool prompts are sent (20 NVD + 20 ATT&CK, seed 42), with the blind teacher instruction; no gold label and
-nothing from the holdout, temporal, validation or GRPO partitions leaves the machine. The run stops by itself if the
-billed cost passes the pilot checkpoint (USD 3); only the owner may raise it. Outputs go to outputs/m5_pilot (local).
+Only SFT-pool prompts are sent (100 NVD across CWE branches, 100 ATT&CK across tactics, seed 42), with the blind teacher
+instruction; no gold label and nothing from the holdout, temporal, validation or GRPO partitions leaves the machine.
+The run stops by itself when the billed cost reaches the pilot checkpoint (USD 10); only the owner may raise it.
+Outputs go to outputs/m5_pilot (local).
 """
 
 # ruff: noqa: E501
 import argparse
+import collections
 import hashlib
 import json
 import os
 import random
+import re
 import statistics as st
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "src"))
 sys.path.insert(0, str(ROOT / "scripts"))
 
-from ctirl.data.prompts import TEACHER_SYSTEM, student_prompt  # noqa: E402
+from ctirl.data.prompts import TEACHER_SYSTEM_NATIVE, TEACHER_SYSTEM_NONTHINK, student_prompt  # noqa: E402
 
 OUT = ROOT / "outputs/m5_pilot"
 URL = "https://openrouter.ai/api/v1/chat/completions"
-CHECKPOINT_USD = 3.0
-MAX_TOKENS = 1024
-PROMPTS_PER_KIND, SAMPLES, SEED = 20, 2, 42
-# Model, one named provider endpoint (all three are zero-data-retention fp8 endpoints on DeepInfra, per OpenRouter's
-# public lists read on 2026-12-23), and that endpoint's listed price in USD per token (input, output).
-MODELS = {
-    "deepseek/deepseek-v4.1-flash-1214": ("deepinfra/fp8", 0.000000098, 0.000000294),
-    "qwen/qwen3.8-27b": ("deepinfra/fp8", 0.00000015, 0.000001875),
-    "deepseek/deepseek-v4-pro-0813": ("deepinfra/fp8", 0.0000013, 0.0000026),
+CHECKPOINT_USD = 10.0
+MAX_TOKENS, TEMPERATURE, TOP_P, SEED, SAMPLES = 2048, 0.7, 0.95, 42, 2
+THINK_LIMIT = 800
+# arm: model, provider endpoint (one named provider, DeepInfra, all ZDR-listed), mode, reasoning effort, USD per token in/out
+ARMS = {
+    "A": dict(model="deepseek/deepseek-v4.1-flash-1214", tag="deepinfra/fp8", mode="native", effort="low", price=(0.098e-6, 0.294e-6)),
+    "B": dict(model="deepseek/deepseek-v4.1-flash-1214", tag="deepinfra/fp8", mode="nonthink", effort="none", price=(0.098e-6, 0.294e-6)),
+    "C": dict(model="moonshotai/kimi-k3.1-pro", tag="deepinfra/bf16", mode="native", effort="low", price=(1.9e-6, 9.5e-6)),
+    "D": dict(model="deepseek/deepseek-v4-pro-0813", tag="deepinfra/fp8", mode="native", effort="low", price=(1.3e-6, 2.6e-6)),
 }
-TEMPERATURE, TOP_P = 0.7, 0.95
+RUN_ORDER = "BADC"  # cheapest first
+NVD_QUOTA = {"CWE-664": 22, "CWE-707": 16, "CWE-284": 14, "CWE-693": 12, "CWE-710": 10, "CWE-703": 9, "CWE-691": 9, "CWE-682": 8}
+TACTICS = ["reconnaissance", "resource-development", "initial-access", "execution", "persistence", "privilege-escalation", "defense-evasion",
+           "credential-access", "discovery", "lateral-movement", "collection", "command-and-control", "exfiltration", "impact"]
+RARE_TACTICS = {"reconnaissance", "impact", "lateral-movement"}
+RARE_CWE_MAX_SFT = 5  # a CWE label with at most this many items in the SFT pool counts as rare
 
 
-def slug(model: str) -> str:
-    return model.replace("/", "__")
-
-
-def pilot_prompts() -> list[dict]:
-    """40 SFT-pool prompts with their gold labels (kept locally, never sent)."""
+def select() -> list[dict]:
+    """100 NVD items across CWE branches and 100 ATT&CK items across tactics (rare ones included), from the frozen SFT pool."""
     from m4_dedup import load_nvd
     from m4_pools import procedures
 
@@ -56,18 +63,47 @@ def pilot_prompts() -> list[dict]:
     nvd_text = {i: t for i, t, _ in load_nvd()}
     proc_text = {p["id"]: p["text"] for p in procedures()}
     rng = random.Random(SEED)
+    cwe_count = collections.Counter(i["label"] for i in sft["nvd"])
+    chosen, used, per_label = [], set(), collections.Counter()
+
+    def take(items, n, key, per_label_cap=2):
+        pool = [i for i in sorted(items, key=lambda i: i["id"]) if i["id"] not in used]
+        rng.shuffle(pool)
+        got = 0
+        for i in pool:
+            if got == n:
+                break
+            if per_label[i["label"]] >= per_label_cap:
+                continue
+            used.add(i["id"])
+            per_label[i["label"]] += 1
+            chosen.append((key, i))
+            got += 1
+
+    for branch in sorted(NVD_QUOTA, key=lambda b: sum(b in i["roots"] for i in sft["nvd"])):
+        take([i for i in sft["nvd"] if branch in i["roots"]], NVD_QUOTA[branch], ("nvd", branch))
+    short = 100 - len(chosen)  # a branch with too few distinct labels leaves a shortfall; fill it from the largest branch
+    if short:
+        take([i for i in sft["nvd"] if "CWE-664" in i["roots"]], short, ("nvd", "CWE-664"), per_label_cap=3)
+    quota = {t: 7 for t in TACTICS} | {"defense-evasion": 8, "discovery": 8}
+    for tactic in sorted(TACTICS, key=lambda t: sum(t in i["tactics"] for i in sft["attack"])):
+        take([i for i in sft["attack"] if tactic in i["tactics"]], quota[tactic], ("attack", tactic))
     rows = []
-    for kind, family, texts in (("nvd", "cwe", nvd_text), ("attack", "attack", proc_text)):
-        for item in sorted(rng.sample(sft[kind], PROMPTS_PER_KIND), key=lambda i: i["id"]):
-            text = texts[item["id"]]
-            if hashlib.sha256(text.encode()).hexdigest() != item["text_sha256"]:
-                raise SystemExit(f"text hash differs from the frozen manifest for {item['id']}")
-            rows.append({"id": item["id"], "family": family, "gold": item["label"], "text": text})
+    for (kind, stratum), item in chosen:
+        text = (nvd_text if kind == "nvd" else proc_text)[item["id"]]
+        if hashlib.sha256(text.encode()).hexdigest() != item["text_sha256"]:
+            raise SystemExit(f"text hash differs from the frozen manifest for {item['id']}")
+        rows.append({
+            "id": item["id"], "family": "cwe" if kind == "nvd" else "attack", "gold": item["label"], "text": text, "stratum": stratum,
+            "roots": item.get("roots", []), "tactics": item.get("tactics", []),
+            "rare": (kind == "attack" and bool(set(item["tactics"]) & RARE_TACTICS)) or (kind == "nvd" and cwe_count[item["label"]] <= RARE_CWE_MAX_SFT),
+        })
     return rows
 
 
-def messages(row: dict) -> list[dict]:
-    return [{"role": "system", "content": TEACHER_SYSTEM}, {"role": "user", "content": student_prompt(row["family"], row["text"])}]
+def messages(row: dict, mode: str) -> list[dict]:
+    system = TEACHER_SYSTEM_NATIVE if mode == "native" else TEACHER_SYSTEM_NONTHINK
+    return [{"role": "system", "content": system}, {"role": "user", "content": student_prompt(row["family"], row["text"])}]
 
 
 def tokenizer():
@@ -80,156 +116,251 @@ def tokenizer():
 
 
 def dry_run() -> None:
-    rows = pilot_prompts()
+    rows = select()
     tok = tokenizer()
-    n_in = [sum(len(tok.encode(m["content"])) for m in messages(r)) for r in rows]
-    print(f"{len(rows)} prompts ({sum(r['family'] == 'cwe' for r in rows)} NVD, {sum(r['family'] == 'attack' for r in rows)} ATT&CK); "
-          f"input tokens per call: mean {st.mean(n_in):.0f}, max {max(n_in)} (Qwen tokenizer; the providers' counts differ a little)")
-    total = 0.0
-    for model, (endpoint, p_in, p_out) in MODELS.items():
+    print(f"{len(rows)} prompts: {sum(r['family'] == 'cwe' for r in rows)} NVD in {len({r['stratum'] for r in rows if r['family'] == 'cwe'})} CWE branches, "
+          f"{sum(r['family'] == 'attack' for r in rows)} ATT&CK in {len({r['stratum'] for r in rows if r['family'] == 'attack'})} tactics; "
+          f"rare-label items {sum(r['rare'] for r in rows)}; labels used {len({r['gold'] for r in rows})}")
+    print("NVD per branch:", dict(collections.Counter(r["stratum"] for r in rows if r["family"] == "cwe")))
+    print("ATT&CK per tactic:", dict(collections.Counter(r["stratum"] for r in rows if r["family"] == "attack")))
+    total_worst = total_typ = 0.0
+    for arm, a in ARMS.items():
+        n_in = st.mean(sum(len(tok.encode(m["content"])) for m in messages(r, a["mode"])) for r in rows)
         calls = len(rows) * SAMPLES
-        worst = calls * (st.mean(n_in) * p_in + MAX_TOKENS * p_out)
-        typical = calls * (st.mean(n_in) * p_in + 400 * p_out)
-        total += worst
-        print(f"  {model} via {endpoint}: {calls} calls; worst case ${worst:.3f} (every call uses all {MAX_TOKENS} tokens), typical ${typical:.3f}")
-    print(f"worst case for the whole pilot ${total:.3f}; checkpoint ${CHECKPOINT_USD:.2f}. Nothing was sent.")
+        worst = calls * (n_in * a["price"][0] + MAX_TOKENS * a["price"][1])
+        typ = calls * (n_in * a["price"][0] + (250 if a["mode"] == "nonthink" else 900) * a["price"][1])
+        total_worst += worst
+        total_typ += typ
+        print(f"  arm {arm} {a['model']} via {a['tag']} ({a['mode']}, effort {a['effort']}): {calls} calls, input about {n_in:.0f} tokens; worst case ${worst:.2f}, typical ${typ:.2f}")
+    print(f"whole pilot: worst case ${total_worst:.2f}, typical ${total_typ:.2f}; checkpoint ${CHECKPOINT_USD:.2f}. Nothing was sent.")
 
 
-def request_body(model: str, row: dict, sample: int) -> dict:
-    endpoint = MODELS[model][0]
+def request_body(arm: str, row: dict, sample: int) -> dict:
+    a = ARMS[arm]
     return {
-        "model": model,
-        "messages": messages(row),
+        "model": a["model"],
+        "messages": messages(row, a["mode"]),
         "max_tokens": MAX_TOKENS,
         "temperature": TEMPERATURE,
         "top_p": TOP_P,
-        "seed": SEED + 2 * sum(map(ord, row["id"])) % 100000 + sample,
-        "reasoning": {"effort": "none"},
-        "provider": {
-            "only": [endpoint],
-            "allow_fallbacks": False,
-            "require_parameters": True,
-            "data_collection": "deny",
-            "zdr": True,
-            "enforce_distillable_text": True,
-        },
+        "seed": SEED + (sum(map(ord, row["id"])) * 2) % 100000 + sample,
+        "reasoning": {"effort": a["effort"], "exclude": False},
+        "provider": {"only": [a["tag"]], "allow_fallbacks": False, "require_parameters": True, "data_collection": "deny",
+                     "zdr": True, "enforce_distillable_text": True},
     }
 
 
 def call(body: dict, key: str) -> dict:
     req = urllib.request.Request(URL, data=json.dumps(body).encode(), headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
     try:
-        with urllib.request.urlopen(req, timeout=180) as r:
+        with urllib.request.urlopen(req, timeout=300) as r:
             return json.load(r)
-    except urllib.error.HTTPError as e:  # the body of an error response holds no secret
+    except urllib.error.HTTPError as e:  # an error body holds no secret
         return {"error": {"status": e.code, "body": e.read().decode()[:500]}}
+    except Exception as e:  # network error
+        return {"error": {"status": -1, "body": repr(e)[:300]}}
 
 
-def go() -> int:
+def go(arms: str) -> int:
     key = os.environ.get("OPENROUTER_API_KEY")
     if not key:
         print("OPENROUTER_API_KEY is not set in the environment; nothing sent")
         return 1
     OUT.mkdir(parents=True, exist_ok=True)
-    rows = pilot_prompts()
+    rows = select()
     (OUT / "prompts.json").write_text(json.dumps([{k: v for k, v in r.items() if k != "text"} for r in rows], indent=1))
-    spent = 0.0
-    for model in MODELS:
-        path = OUT / f"{slug(model)}.jsonl"
+    lock = threading.Lock()
+    state = {"spent": 0.0, "stop": None}
+    for f in OUT.glob("arm_*.jsonl"):
+        state["spent"] += sum(json.loads(line).get("cost", 0.0) for line in f.read_text().splitlines())
+    for arm in arms:
+        path = OUT / f"arm_{arm}.jsonl"
         done = {(d["id"], d["sample"]) for d in map(json.loads, path.read_text().splitlines())} if path.exists() else set()
-        spent += sum(json.loads(line).get("cost", 0.0) for line in path.read_text().splitlines()) if path.exists() else 0.0
-        for row in rows:
-            for sample in range(SAMPLES):
-                if (row["id"], sample) in done:
-                    continue
-                if spent >= CHECKPOINT_USD:
-                    print(f"STOP: billed ${spent:.3f} reached the pilot checkpoint ${CHECKPOINT_USD:.2f}; waiting for the owner")
-                    return 2
-                began = time.time()
-                resp = call(request_body(model, row, sample), key)
-                if "error" in resp or "choices" not in resp:
-                    print(f"STOP: {model} returned an error ({str(resp)[:300]}); not retrying blindly")
-                    return 3
-                u = resp.get("usage", {})
-                rec = {
-                    "id": row["id"], "sample": sample, "model_returned": resp.get("model"), "provider": resp.get("provider"),
-                    "finish": resp["choices"][0].get("finish_reason"), "content": resp["choices"][0]["message"].get("content") or "",
-                    "prompt_tokens": u.get("prompt_tokens"), "completion_tokens": u.get("completion_tokens"),
-                    "reasoning_tokens": (u.get("completion_tokens_details") or {}).get("reasoning_tokens", 0),
-                    "cost": u.get("cost", 0.0) or 0.0, "seconds": round(time.time() - began, 1),
-                }
-                spent += rec["cost"]
+        todo = [(r, s) for r in rows for s in range(SAMPLES) if (r["id"], s) not in done]
+
+        def one(task, arm=arm, path=path):
+            row, sample = task
+            with lock:
+                if state["stop"] or state["spent"] >= CHECKPOINT_USD:
+                    state["stop"] = state["stop"] or f"billed ${state['spent']:.3f} reached the pilot checkpoint ${CHECKPOINT_USD:.2f}"
+                    return
+            began = time.time()
+            resp = call(request_body(arm, row, sample), key)
+            if "error" in resp or "choices" not in resp:
+                with lock:
+                    state["stop"] = f"arm {arm} got an error: {str(resp)[:300]}"
+                return
+            msg, u = resp["choices"][0]["message"], resp.get("usage", {})
+            rec = {
+                "id": row["id"], "sample": sample, "arm": arm, "model_returned": resp.get("model"), "provider": resp.get("provider"),
+                "finish": resp["choices"][0].get("finish_reason"), "content": msg.get("content") or "",
+                "reasoning": msg.get("reasoning") or msg.get("reasoning_content") or "",
+                "prompt_tokens": u.get("prompt_tokens"), "completion_tokens": u.get("completion_tokens"),
+                "reasoning_tokens": (u.get("completion_tokens_details") or {}).get("reasoning_tokens", 0) or 0,
+                "cost": u.get("cost", 0.0) or 0.0, "seconds": round(time.time() - began, 1),
+            }
+            with lock:
+                state["spent"] += rec["cost"]
                 with open(path, "a") as f:
                     f.write(json.dumps(rec) + "\n")
-        print(f"{model} done; billed so far ${spent:.4f}", flush=True)
-    print(f"pilot finished; billed ${spent:.4f}")
+
+        with ThreadPoolExecutor(6) as pool:
+            list(pool.map(one, todo))
+        print(f"arm {arm} ({ARMS[arm]['model']}): {len(todo)} calls attempted; billed so far ${state['spent']:.4f}", flush=True)
+        if state["stop"]:
+            print(f"STOP: {state['stop']}; waiting for the owner")
+            return 2
+    print(f"pilot finished; billed ${state['spent']:.4f}")
     return 0
 
 
-def score() -> int:
+# ---------------------------------------------------------------- scoring
+
+_ID_ATTACK = re.compile(r"(?<![A-Za-z0-9])T\d{4}(?:\.\d{3})?(?![A-Za-z0-9]|\.\d)")
+_TACTIC_LEAK = re.compile(r"\b(stealth|defen[sc]e[- ]impairment)\b", re.IGNORECASE)
+_TACTIC_ID = re.compile(r"\bTA\d{4}\b")
+
+
+def pinned_sets():
     from m4_counts import ATTACK, CWE_ZIP, RAW
 
-    from ctirl.rewards import format as fmt
     from ctirl.rewards.cwe import load_cwe_graph
     from ctirl.rewards.graph import load_attack_graph
+
+    g = load_attack_graph(RAW / ATTACK["17.1"])
+    bundle = json.loads((RAW / ATTACK["17.1"]).read_text())["objects"]
+    tactic_ids = {r["external_id"] for o in bundle if o.get("type") == "x-mitre-tactic" for r in o.get("external_references", []) if r.get("source_name") == "mitre-attack"}
+    active = {n for n, d in g.nodes(data=True) if not (d["revoked"] or d["x_mitre_deprecated"])}
+    return set(g.nodes), active, set(load_cwe_graph(CWE_ZIP).nodes), tactic_ids
+
+
+def leakage(think: str, all_ids: set, tactic_ids: set) -> list[str]:
+    """Post-version content in a think block: an ATT&CK ID absent from v17.1, a later tactic name, or an unknown tactic ID."""
+    found = [f"id:{m}" for m in _ID_ATTACK.findall(think) if m.upper() not in all_ids]
+    found += [f"tactic:{m.lower()}" for m in _TACTIC_LEAK.findall(think)]
+    found += [f"tactic-id:{m}" for m in _TACTIC_ID.findall(think) if m not in tactic_ids]
+    return found
+
+
+def build_trace(rec: dict, mode: str) -> str:
+    """The SFT completion: the teacher's own text, or its reasoning wrapped as the think block plus its answer."""
+    if mode == "nonthink":
+        return rec["content"].strip()
+    answer = rec["content"].strip()
+    return f"<think>\n{rec['reasoning'].strip()}\n</think>\n\n{answer}" if rec["reasoning"].strip() else answer
+
+
+def judge(rec: dict, row: dict, mode: str, tok, sets) -> dict:
+    from ctirl.rewards import format as fmt
     from ctirl.rewards.parsing import primary_id
 
+    all_ids, active, cwe_ids, tactic_ids = sets
+    trace = build_trace(rec, mode)
+    fam = row["family"]
+    pred = primary_id(trace, fam)
+    if pred and fam == "cwe":
+        pred = "CWE-" + str(int(pred.split("-")[1]))
+    think = re.search(r"<think>(.*?)</think>", trace, re.DOTALL)
+    think_text = think.group(1).strip() if think else ""
+    out = {
+        "format": fmt.reward_format(trace) == fmt.VALID,
+        "valid_id": pred is not None and pred in (cwe_ids if fam == "cwe" else active),
+        "exact": pred == row["gold"],
+        "length_finish": rec["finish"] == "length",
+        "think_tokens": len(tok.encode(think_text)) if think_text else 0,
+        "leak": leakage(think_text, all_ids, tactic_ids),
+        "trace": trace,
+    }
+    out["short"] = 0 < out["think_tokens"] <= THINK_LIMIT
+    out["kept"] = out["format"] and out["valid_id"] and out["exact"] and out["short"] and not out["length_finish"] and not out["leak"]
+    return out
+
+
+def score() -> int:
     gold = {r["id"]: r for r in json.loads((OUT / "prompts.json").read_text())}
-    attack_ids = {n for n, d in load_attack_graph(RAW / ATTACK["17.1"]).nodes(data=True) if not (d["revoked"] or d["x_mitre_deprecated"])}
-    cwe_ids = set(load_cwe_graph(CWE_ZIP).nodes)
-    tok = tokenizer()
-    total_spent = 0.0
-    for model, (_, _, _) in MODELS.items():
-        path = OUT / f"{slug(model)}.jsonl"
+    tok, sets = tokenizer(), pinned_sets()
+    results, cost_per = {}, {}
+    for arm in RUN_ORDER:
+        path = OUT / f"arm_{arm}.jsonl"
         if not path.exists():
             continue
         recs = [json.loads(line) for line in path.read_text().splitlines()]
-        n = len(recs)
-        ok_format = exact = kept = valid_id = under = 0
-        per_prompt = {}
-        for r in recs:
+        mode = ARMS[arm]["mode"]
+        js = [(r, judge(r, gold[r["id"]], mode, tok, sets)) for r in recs]
+        results[arm] = js
+        n = len(js)
+        kept = sum(j["kept"] for _, j in js)
+        cost = sum(r["cost"] for r, _ in js)
+        cost_per[arm] = cost / n
+        a = ARMS[arm]
+        print(f"\n## Arm {arm}: {a['model']} via {a['tag']}, {a['mode']}, effort {a['effort']}; {n} calls; returned model {collections.Counter(r['model_returned'] for r in recs).most_common(1)[0][0]}, provider {collections.Counter(r['provider'] for r in recs).most_common(1)[0][0]}")
+        pct = lambda k: f"{100 * sum(bool(j[k]) for _, j in js) / n:.1f}%"  # noqa: E731
+        print(f"exact-match yield (answer equals gold, format and ID valid) {100 * sum(j['exact'] and j['format'] and j['valid_id'] for _, j in js) / n:.1f}%; kept (all criteria) {100 * kept / n:.1f}% ({kept} of {n})")
+        print(f"format valid {pct('format')}; valid ID {pct('valid_id')}; finish_reason length {pct('length_finish')}; think within {THINK_LIMIT} tokens {pct('short')}; post-version leakage in think {100 * sum(bool(j['leak']) for _, j in js) / n:.1f}%")
+        tt = sorted(j["think_tokens"] for _, j in js)
+        print(f"think tokens: median {tt[len(tt) // 2]}, 90th percentile {tt[int(0.9 * (len(tt) - 1))]}, max {tt[-1]}; over {THINK_LIMIT}: {100 * sum(t > THINK_LIMIT for t in tt) / n:.1f}%")
+        leaks = collections.Counter(x.split(":")[0] + ":" + x.split(":")[1] for _, j in js for x in j["leak"])
+        print(f"leak triggers: {dict(leaks.most_common(8))}")
+        print(f"billed per call: input {st.mean(r['prompt_tokens'] for r, _ in js):.0f}, output {st.mean(r['completion_tokens'] for r, _ in js):.0f} tokens (reasoning {st.mean(r['reasoning_tokens'] for r, _ in js):.0f}); cost per call ${cost / n:.5f}; total ${cost:.3f}; cost per kept trace ${cost / max(kept, 1):.4f}")
+        by = collections.defaultdict(lambda: [0, 0])
+        for r, j in js:
             g = gold[r["id"]]
-            fam = g["family"]
-            pred = primary_id(r["content"], fam)
-            if pred and fam == "cwe":
-                pred = "CWE-" + str(int(pred.split("-")[1]))
-            f_ok = fmt.reward_format(r["content"]) == fmt.VALID
-            v_ok = pred is not None and pred in (cwe_ids if fam == "cwe" else attack_ids)
-            e_ok = pred == g["gold"]
-            short = len(tok.encode(r["content"])) <= 800
-            ok_format += f_ok
-            valid_id += v_ok
-            exact += e_ok
-            under += short
-            good = f_ok and v_ok and e_ok and short
-            kept += good
-            per_prompt.setdefault(r["id"], []).append(good)
-        cost = sum(r["cost"] for r in recs)
-        total_spent += cost
-        rate = kept / n
-        print(f"\n## {model} ({n} calls, provider {recs[0]['provider']}, model returned {recs[0]['model_returned']})")
-        print(f"format-valid {ok_format / n:.1%}; valid ID {valid_id / n:.1%}; exact match {exact / n:.1%}; think+answer within 800 tokens {under / n:.1%}; kept (all four) {kept / n:.1%}")
-        print(f"billed tokens per call: input {st.mean(r['prompt_tokens'] for r in recs):.0f}, output {st.mean(r['completion_tokens'] for r in recs):.0f} (of which reasoning {st.mean(r['reasoning_tokens'] for r in recs):.0f}); cost per call ${cost / n:.5f}; total ${cost:.4f}")
-        print(f"cost per kept trace ${cost / max(kept, 1):.5f} ({kept} kept)")
-        both = sum(len(v) == 2 and all(v) for v in per_prompt.values())
-        print(f"prompts with both samples kept {both} of {len(per_prompt)} (independence would give about {len(per_prompt) * rate ** 2:.1f})")
-        print("full-run projection, 2,000 SFT prompts, at most 2 kept per prompt (assumes the pilot rate holds and tries are independent):")
-        for k in (2, 3, 4, 6, 8):
-            exp = sum(min(2, j) * __import__("math").comb(k, j) * rate**j * (1 - rate) ** (k - j) for j in range(k + 1))
-            print(f"  k={k}: {2000 * k} calls, about {2000 * exp:.0f} kept traces, cost about ${2000 * k * cost / n:.2f}")
-    print(f"\ntotal billed in the pilot ${total_spent:.4f}")
+            keys = ([f"tactic {t}" for t in g["tactics"]] if g["family"] == "attack" else [f"CWE branch {b}" for b in g["roots"]]) + (["RARE labels"] if g["rare"] else [])
+            for k in keys:
+                by[k][0] += j["kept"]
+                by[k][1] += 1
+        print("kept yield by stratum (kept / calls): " + "; ".join(f"{k} {a_}/{b_}" for k, (a_, b_) in sorted(by.items())))
+    # cascade estimate, empirical on the pilot prompts: cheap arm X on every prompt, prompts with no kept trace go to Y
+    print("\n## Cascade estimates for the 2,000 SFT prompts (scaled from the 200 pilot prompts; at most 2 kept traces per prompt; teacher logged per trace)")
+    scale = 2000 / 200
+    for x in ("B", "A"):
+        for y in ("D", "C"):
+            if x in results and y in results:
+                per = collections.defaultdict(lambda: {x: 0, y: 0})
+                for arm in (x, y):
+                    for r, j in results[arm]:
+                        per[r["id"]][arm] += j["kept"]
+                failed = [i for i, v in per.items() if v[x] == 0]
+                kept_x = sum(min(2, v[x]) for v in per.values())
+                kept_y = sum(min(2, per[i][y]) for i in failed)
+                cost_x = sum(r["cost"] for r, _ in results[x])
+                cost_y_all = sum(r["cost"] for r, _ in results[y])
+                cost_y_failed = cost_y_all * len(failed) / len(per)
+                print(f"{x} then {y}: {len(failed)} of {len(per)} prompts get no kept trace from {x}; kept per 2,000 prompts about {scale * (kept_x + kept_y):.0f} ({scale * kept_x:.0f} from {x}, {scale * kept_y:.0f} from {y}); cost about ${scale * (cost_x + cost_y_failed):.2f}")
+    for arm in results:
+        kept = sum(min(2, v) for v in collections.Counter(r["id"] for r, j in results[arm] if j["kept"]).values())
+        print(f"{arm} alone: kept per 2,000 prompts about {scale * kept:.0f}; cost about ${scale * cost_per[arm] * len(results[arm]):.2f}")
+    print(f"\ntotal billed in the pilot ${sum(r['cost'] for js in results.values() for r, _ in js):.3f}")
+    return 0
+
+
+def read(arm: str) -> int:
+    gold = {r["id"]: r for r in json.loads((OUT / "prompts.json").read_text())}
+    tok, sets = tokenizer(), pinned_sets()
+    recs = [json.loads(line) for line in (OUT / f"arm_{arm}.jsonl").read_text().splitlines()]
+    random.Random(SEED).shuffle(recs)
+    texts = {r["id"]: r["text"] for r in select()}
+    for r in recs[:20]:
+        g, j = gold[r["id"]], judge(r, gold[r["id"]], ARMS[arm]["mode"], tok, sets)
+        print(f"\n=== {r['id']} sample {r['sample']} gold {g['gold']} kept {j['kept']} exact {j['exact']} finish {r['finish']} think_tokens {j['think_tokens']} leak {j['leak']}")
+        print("TEXT:", texts[r["id"]][:400].replace("\n", " "))
+        print(j["trace"][:1400])
     return 0
 
 
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument("--go", action="store_true")
+    p.add_argument("--arms", default=RUN_ORDER)
     p.add_argument("--score", action="store_true")
+    p.add_argument("--read")
     a = p.parse_args()
     if a.go:
-        return go()
+        return go(a.arms)
     if a.score:
         return score()
+    if a.read:
+        return read(a.read)
     dry_run()
     return 0
 
