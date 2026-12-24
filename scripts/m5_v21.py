@@ -65,7 +65,7 @@ def single_id_claims(think: str, chosen: str) -> list[dict]:
             if x == chosen:  # A2: the answer called a child or sub-technique is false only if it has no parent at all
                 if not re.fullmatch(r"children|child|descendants?|sub-?techniques?|subtypes?|variants?", m.group(0), re.I):
                     continue
-                if re.search(r"\bnone\b|\bhas no\b|\bhave no\b", s, re.I) or re.search(re.escape(x) + r"\s+(?:sub-?techniques|children|variants|subtypes)\b", s, re.I):  # A3
+                if re.search(r"\bnone\b|\bhas no\b|\bhave no\b", s, re.I) or re.search(re.escape(x) + r"(?:\s+(?:sub-?techniques|children|variants|subtypes)\b|'s|\u2019s)", s, re.I):  # A3
                     continue
                 false = not any(True for _ in g.predecessors(x))
             else:
