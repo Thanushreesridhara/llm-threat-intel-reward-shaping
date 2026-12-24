@@ -62,7 +62,12 @@ def single_id_claims(think: str, chosen: str) -> list[dict]:
             if not attached:
                 continue
             anchors = {a for a in anchors0 if a != x and R._node(a) is g}
-            false = bool(anchors) and not any(nx.has_path(g, a, x) for a in anchors)
+            if x == chosen:  # A2: the answer called a child or sub-technique is false only if it has no parent at all
+                if not re.fullmatch(r"children|child|descendants?|sub-?techniques?|subtypes?|variants?", m.group(0), re.I):
+                    continue
+                false = not any(True for _ in g.predecessors(x))
+            else:
+                false = bool(anchors) and not any(nx.has_path(g, a, x) for a in anchors)
             claims.append({"sentence": s.strip(), "id": x, "dir": "down", "phrase": m.group(0), "false": false, "anchors": sorted(anchors)})
     return claims
 
