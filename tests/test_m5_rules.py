@@ -49,3 +49,17 @@ def test_relation_claims_and_new_filters(onto):
     assert m5_rules.self_correction("Actually, the better ID is CWE-79.")
     assert m5_rules.speculation("In older versions this was a different technique.")
     assert m5_rules.parent_called_most_specific("CWE-79 is the most specific fit.")
+
+
+def test_round2_filters(onto):
+    assert m5_rules.parent_without_children("CWE-129 is a parent that can lead to reads.")
+    assert not m5_rules.parent_without_children("CWE-79 is a parent of CWE-80.")
+    assert m5_rules.bad_descendants("More specific children of CWE-611 (e.g., CWE-918 SSRF) are not stated.")
+    assert m5_rules.self_relations("CWE-352 and its child CWE-352 variants")
+    assert m5_rules.narrower_child_chosen("A narrower child like CWE-918 has no detail.", "CWE-918")
+    assert m5_rules.names_no_id("The broad class is supported.")
+    assert m5_rules.first_person("I'll choose the broader ID.") and m5_rules.first_person("Let me check.")
+    assert m5_rules.however_but("However, a. But b.") == 2
+    assert m5_rules.boilerplate_no_child("No sub-technique detail is named, so the parent applies.", "T1041")
+    assert not m5_rules.boilerplate_no_child("No sub-technique detail is named, so the parent applies.", "T1059")
+    assert m5_rules.span4("the flaw is a buffer overflow in foo", "A buffer overflow in foo bar")

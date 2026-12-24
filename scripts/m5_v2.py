@@ -65,6 +65,45 @@ def judge_ok(i: str, sample: int) -> bool:
     return _JUDGE.get((i, sample), "pass") != "fail"
 
 
+def chosen_id(trace: str, family: str) -> str:
+    m = re.search(r"<answer>\s*(.*?)\s*</answer>", trace, re.DOTALL)
+    return R.norm_id(m.group(1)) if m else ""
+
+
+def rescore2(path: Path, rows_by_id: dict):
+    """Round-1 flags (rescore) plus the round-2 hard filters and the ranking features of docs/m5_v2_selection_rule.md."""
+    js = rescore(path, rows_by_id)
+    for r, j in js:
+        th = think_of(j["trace"])
+        j["kept_r1"] = j["kept"]
+        f = R.judge_think2(th, chosen_id(j["trace"], rows_by_id[r["id"]]["family"]))
+        j["r2"] = f
+        j["hard2"] = f["hard2"]
+        j["kept"] = j["kept_r1"] and not f["hard2"]
+        claims = R.relation_claims(th)
+        j["unverifiable"] = sum(not c["verified"] for c in claims)
+        j["hedges"] = len(R.HEDGES.findall(th))
+        j["span"] = R.span4(th, rows_by_id[r["id"]]["text"])
+    return js
+
+
+def choose2(js, keep_max: int = M.KEEP_MAX):
+    """docs/m5_v2_selection_rule.md: no unverifiable claim, description span, fewer hedges, shorter, lowest sample."""
+    per, traces = collections.defaultdict(list), []
+    by_prompt = collections.defaultdict(list)
+    for r, j in js:
+        if j["kept"]:
+            by_prompt[r["id"]].append((r, j))
+    for i in sorted(by_prompt):
+        for r, j in sorted(by_prompt[i], key=lambda x: (x[1]["unverifiable"] > 0, not x[1]["span"], x[1]["hedges"], x[1]["think_tokens"], x[0]["sample"])):
+            if len(per[i]) < keep_max and j["trace"] not in {t["trace"] for t in per[i]}:
+                t = {"id": i, "sample": r["sample"], "teacher": ARM, "model": r["model_returned"], "trace": j["trace"], "think_tokens": j["think_tokens"],
+                     "chatter": j["chatter"], "prompt_version": M.PROMPT_VERSION_V2, "source": "v2b"}
+                per[i].append(t)
+                traces.append(t)
+    return traces, per
+
+
 def choose(js, keep_max: int = M.KEEP_MAX, version: str = M.PROMPT_VERSION_V2, source: str = "v2"):
     per, traces = collections.defaultdict(list), []
     for r, j in sorted(js, key=lambda x: (x[0]["id"], x[0]["sample"])):
@@ -241,9 +280,117 @@ def freeze() -> int:
     return 0
 
 
+def score2(emit) -> int:
+    """Round 2 (D73): the new hard filters, the new selection rule, the gates, the comparison with the owner's 30-trace read."""
+    import shutil
+
+    rows = M.all_rows()
+    by = {r["id"]: r for r in rows}
+    js = rescore2(OUT / "arm_B.jsonl", by)
+    n = len(js)
+    pool = [(r, j) for r, j in js if j["kept_r1"]]
+    p_before = {r["id"] for r, _ in pool}
+    emit(f"v2 run: {n} calls; kept under round 1 (all earlier rules): {len(pool)} calls, {len(p_before)} prompts")
+    emit("\nround-2 hard filters. 'alone' = calls flagged among the round-1 kept calls; 'prompts lost alone' = prompts whose every round-1 kept call is flagged by this rule;")
+    emit("'sequential' = calls and prompts removed when the rules are applied in this order.")
+    keys = ["parent_no_children", "bad_descendants", "self_relation", "narrower_child", "no_id", "first_person", "however_but", "boilerplate"]
+    cur = list(pool)
+    for k in keys:
+        alone = [(r, j) for r, j in pool if j["r2"][k]]
+        lost_alone = {i for i in p_before if all(j["r2"][k] for r, j in pool if r["id"] == i)} if alone else set()
+        left_before = {r["id"] for r, _ in cur}
+        seq = sum(bool(j["r2"][k]) for r, j in cur)
+        cur = [(r, j) for r, j in cur if not j["r2"][k]]
+        left_after = {r["id"] for r, _ in cur}
+        emit(f"  {k}: alone {len(alone)} calls, {len(lost_alone)} prompts lost; sequential {seq} removed, calls left {len(cur)}, prompts lost {len(left_before - left_after)}")
+    kept = [(r, j) for r, j in js if j["kept"]]
+    p_after = {r["id"] for r, _ in kept}
+    emit(f"all round-2 rules together: {len(pool) - len(kept)} calls removed ({len(kept)} kept of {n}, {100 * len(kept) / n:.1f}%); prompts with a kept call {len(p_before)} -> {len(p_after)} (lost {len(p_before - p_after)})")
+    # the owner's read of the 30 v2 traces
+    key = [line.split("\t") for line in (OUT / "independent_read_30_v2_key.tsv").read_text().splitlines()[1:]]
+    known = {2, 8, 11, 13, 21, 30}
+    cj = {(r["id"], r["sample"]): j for r, j in js}
+    traces, per = choose2(js)
+    sel = {(t["id"], t["sample"]) for t in traces}
+    emit("\nthe owner's 30 v2 traces (6 clear failures: [2], [8], [11], [13], [21], [30]); the round-2 filters were written after this read:")
+    fk = fo = 0
+    for num, i, smp in key:
+        j = cj[(i, int(smp))]
+        flags = [k for k in keys if j["r2"][k]]
+        if int(num) in known:
+            fk += bool(flags)
+            emit(f"  [{num}] KNOWN FAIL flagged by {flags or 'none'}; selected under the new rule: {(i, int(smp)) in sel}")
+        else:
+            fo += bool(flags)
+            if flags:
+                emit(f"  [{num}] other trace flagged by {flags}")
+    emit(f"  round-2 filters flag {fk} of the 6 known failures and {fo} of the other 24; selected under the new rule: {sum((i, int(sm)) in sel for nu, i, sm in key if int(nu) in known)} of the 6 and {sum((i, int(sm)) in sel for nu, i, sm in key if int(nu) not in known)} of the 24")
+    # selection
+    old = OUT / "traces_candidate.jsonl"
+    if old.exists() and not (OUT / "traces_candidate_v2a.jsonl").exists():
+        shutil.copy(old, OUT / "traces_candidate_v2a.jsonl")
+    stats, pf = report(rows, js, traces, per, emit, "v2 selection, round 2 (docs/m5_v2_selection_rule.md)")
+    two = sum(len(v) == 2 for v in per.values())
+    emit(f"prompts that keep 2 traces: {two} of {len(per)} (1 trace: {len(per) - two})")
+    ph = re.compile(r"defin(?:ing|es|e)\b[^.]{0,40}\bdetail|detail[^.]{0,30}\bdefin", re.I)
+    emit(f"'defining detail' phrase in {sum(bool(ph.search(think_of(t['trace']))) for t in traces)} of {len(traces)} selected traces ({100 * sum(bool(ph.search(think_of(t['trace']))) for t in traces) / len(traces):.0f}%); round 1 selection had 66%")
+    sj = {(r["id"], r["sample"]): j for r, j in js}
+    emit(f"selected traces: description span {sum(sj[(t['id'], t['sample'])]['span'] for t in traces)}, zero unverifiable relation claims {sum(sj[(t['id'], t['sample'])]['unverifiable'] == 0 for t in traces)}, mean hedge words {sum(sj[(t['id'], t['sample'])]['hedges'] for t in traces) / len(traces):.2f}; of {len(traces)}")
+    emit("v1 for comparison (frozen, D72): ATT&CK leaf 724/896, ATT&CK parent-level 59/104, CWE leaf 209/248, CWE parent-level 405/752; CWE-119 13/60, CWE-77 0/11, CWE-74 0/6, CWE-668 0/5, CWE-284 1/8, CWE-20 21/60, CWE-200 24/53")
+    emit("\nselection gates (D73):")
+    g1 = len(per) >= V1_PROMPTS_WITH_TRACE
+    emit(f"  prompts with a trace {len(per)} >= {V1_PROMPTS_WITH_TRACE}: {'PASS' if g1 else 'FAIL'}")
+    gates = [g1]
+    for fam, label in (("attack", "ATT&CK"), ("cwe", "CWE")):
+        a, b = V1_LEAF[fam]
+        x, y, _ = stats[f"{fam} leaf"]
+        drop = 100 * a / b - 100 * y / x
+        g = drop <= MAX_LEAF_DROP_POINTS
+        gates.append(g)
+        emit(f"  {label} leaf coverage {100 * y / x:.1f}% vs v1 {100 * a / b:.1f}%: change {-drop:+.1f} points (allowed drop {MAX_LEAF_DROP_POINTS:.0f}): {'PASS' if g else 'FAIL'}")
+    emit("coverage gates " + ("ALL PASS" if all(gates) else "NOT ALL PASS; reported, no rule loosened"))
+    (OUT / "gates.txt").write_text("pass\n" if all(gates) else "fail\n")
+    (OUT / "audit_result.txt").write_text("not run for the round-2 selection\n")
+    (OUT / "traces_candidate.jsonl").write_text("".join(json.dumps(t, sort_keys=True) + "\n" for t in traces))
+    return 0
+
+
+def export30(seed: int) -> int:
+    """30 traces (17 ATT&CK, 13 NVD) from the committed round-2 selection; no IDs or metadata in the text file; the key is separate."""
+    import random
+    import subprocess
+
+    dirty = subprocess.run(["git", "status", "--porcelain", "docs/m5_v2_selection_rule.md", "scripts/m5_rules.py", "scripts/m5_v2.py"], cwd=ROOT, capture_output=True, text=True).stdout
+    if dirty.strip():
+        print("the selection rule or its code is not committed; nothing exported:\n" + dirty)
+        return 1
+    rows = {r["id"]: r for r in M.all_rows()}
+    traces = [json.loads(line) for line in (OUT / "traces_candidate.jsonl").read_text().splitlines()]
+    spent = set()
+    for f in (ROOT / "outputs/m5_full/independent_read_30_key.tsv", OUT / "independent_read_30_v2_key.tsv"):
+        spent |= {line.split("\t")[2 if "m5_full" in str(f) else 1] for line in f.read_text().splitlines()[1:]}
+    for f in (ROOT / "outputs/m5_full/audit100.txt", OUT / "audit100_drawn.txt"):
+        spent |= {m.group(1) for m in re.finditer(r"^=== \[\d+\] (\S+) stratum", f.read_text(), re.M)}
+    rng = random.Random(seed)
+    pick = []
+    for fam, k in (("attack", 17), ("cwe", 13)):
+        pool = [t for t in traces if rows[t["id"]]["family"] == fam and t["id"] not in spent]
+        rng.shuffle(pool)
+        pick += pool[:k]
+    rng.shuffle(pick)
+    blocks, key = [], []
+    for n, t in enumerate(pick, 1):
+        blocks.append(f"[{n}]\nDescription:\n{rows[t['id']]['text'].strip()}\n\nResponse:\n{t['trace']}\n")
+        key.append(f"{n}\t{t['id']}\t{t['sample']}")
+    (OUT / "independent_read_30_v3.txt").write_text("\n----------------------------------------\n".join(blocks))
+    (OUT / "independent_read_30_v3_key.tsv").write_text("number\tid\tsample\n" + "\n".join(key) + "\n")
+    print(f"exported {len(pick)} traces, seed {seed}; families {dict(collections.Counter(rows[t['id']]['family'] for t in pick))}; prompts overlapping the spent files: {sum(t['id'] in spent for t in pick)}; spent prompts {len(spent)}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
-    for f in ("go", "score", "audit", "freeze"):
+    for f in ("go", "score", "score2", "export30", "audit", "freeze"):
         ap.add_argument(f"--{f}", action="store_true")
     ap.add_argument("--rpm", type=float, default=100.0)
     ap.add_argument("--pause-usd", type=float, default=3.0)
@@ -258,6 +405,14 @@ def main() -> int:
         (OUT / "score_report.txt").write_text("\n".join(out) + "\n")
         print("\n".join(out))
         return code
+    if a.score2:
+        out = []
+        code = score2(lambda *x: out.append(" ".join(str(i) for i in x)))
+        (OUT / "score_report_r2.txt").write_text("\n".join(out) + "\n")
+        print("\n".join(out))
+        return code
+    if a.export30:
+        return export30(20261224)
     if a.audit:
         return audit()
     if a.freeze:

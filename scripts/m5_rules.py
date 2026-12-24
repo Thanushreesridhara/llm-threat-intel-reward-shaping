@@ -236,3 +236,126 @@ def judge_think(think: str) -> dict:
     return {"wrong_name": wn, "unknown_id": un, "wrong_parent": wp, "wrong_relation": wr, "loop_ratio": lp["ratio"], "loop_run": lp["run3"],
             "selfcorr": sc, "speculation": sp, "parent_specific": pm,
             "bad_id": bool(wn or un or wp or wr), "loop": lp["ratio"] or lp["run3"]}
+
+
+# ---------------------------------------------------------------------------------------------------------------------------
+# D73 round 2 (2026-12-24): filters written AFTER the owner read outputs/m5_v2/independent_read_30_v2.txt (6 clear failures), so that file is
+# spent and is not an independent test of them. Hard filters reject the trace. Relation claims are used only to rank (selection rule).
+# ---------------------------------------------------------------------------------------------------------------------------
+_SENT = re.compile(r"(?<=[.!?])\s+")
+_PARENT_IS = re.compile(rf"(?<![A-Za-z0-9])({ANY_ID})(?![A-Za-z0-9]|\.\d)(?:\s*\([^()\n]*\))?(?:(?!{ANY_ID})[^.;?\n]){{0,40}}?\b(?:is|are)\s+(?:itself\s+)?(?:a|an|the)\s+(?:broader\s+|more general\s+)?parent\b", re.I)
+_DESC_OF = re.compile(rf"\b(?:children|descendants?)\s+of\s+(?:the\s+)?(?:[\w'\-]+\s+){{0,2}}?\(?({ANY_ID})(?![A-Za-z0-9]|\.\d)\)?[^.;?\n(]{{0,40}}?\(\s*(?:e\.g\.|such as|including|like)[.,:]?\s*(?:[\w'\-]+\s+){{0,2}}?({ANY_ID})(?![A-Za-z0-9]|\.\d)", re.I)
+_DESC_POSS = re.compile(rf"(?<![A-Za-z0-9])({ANY_ID})(?![A-Za-z0-9]|\.\d)(?:'s|\u2019s)?\s+(?:children|descendants?)\s*\(?\s*(?:e\.g\.|such as|including|like)[.,:]?\s*(?:[\w'\-]+\s+){{0,2}}?({ANY_ID})(?![A-Za-z0-9]|\.\d)", re.I)
+_ITSELF = re.compile(rf"(?<![A-Za-z0-9])({ANY_ID})(?![A-Za-z0-9]|\.\d)[^.;?\n]{{0,30}}?\bitself\s+(?:the\s+|a\s+)?(?:parent|child)\b", re.I)
+_FIRST_PERSON = re.compile(r"\bI(?:'|\u2019)ll\b|\bI will\b|\bLet me\b", re.I)
+_HOWEVER = re.compile(r"\bhowever\b|(?:^|[.!?;:]\s+)but\b", re.I)
+_NO_CHILD = re.compile(r"\bno\s+(?:sub-?technique|child|more[- ]specific|narrower)\b[^.;?\n]{0,50}?\b(?:detail|named|stated|given|mentioned)\b", re.I)
+_REL_WORD = re.compile(r"\b(?:child|children|parent|descendants?|broader|narrower|more specific|more general)\b", re.I)
+HEDGES = re.compile(r"\b(?:however|but|although|though|arguably|perhaps|possibly|probably|likely|might|maybe|seems?|appears?|could be|still|yet|nevertheless|caution)\b", re.I)
+_WORDS = re.compile(r"[a-z0-9]+")
+
+
+def _node(i: str):
+    names, ga, gc = ontology()
+    if i not in names:
+        return None
+    g = ga if i.startswith("T") else gc
+    return g if g.has_node(i) else None
+
+
+def has_children(i: str) -> bool | None:
+    g = _node(i)
+    return None if g is None else any(True for _ in g.successors(i))
+
+
+def parent_without_children(think: str) -> list[str]:
+    """'X is a parent ...' where X has no children in the pinned graph."""
+    return [f"{norm_id(m.group(1))} is called a parent but has no children" for m in _PARENT_IS.finditer(think) if has_children(norm_id(m.group(1))) is False]
+
+
+def bad_descendants(think: str) -> list[str]:
+    """'children/descendants of X (e.g., Y)' where Y is not under X (or Y is X)."""
+    out = []
+    for rx in (_DESC_OF, _DESC_POSS):
+        for m in rx.finditer(think):
+            x, y = norm_id(m.group(1)), norm_id(m.group(2))
+            g = _node(x)
+            if x == y:
+                out.append(f"{x} is listed as its own descendant")
+            elif g is not None and _node(y) is not None and not nx.has_path(g, x, y):
+                out.append(f"{y} is not under {x}")
+    return out
+
+
+def self_relations(think: str) -> list[str]:
+    """An ID listed as its own child or parent."""
+    out = [f"{norm_id(m.group(1))} is its own parent or child" for m in _ITSELF.finditer(think)]
+    for rx in (_REL_AFTER, _REL_IS, _CHILD_OF, _PARENT_OF):
+        out += [f"{norm_id(m.group(1))} related to itself" for m in rx.finditer(think) if norm_id(m.group(1)) == norm_id(m.group(len(m.groups())))]
+    return out
+
+
+def narrower_child_chosen(think: str, chosen: str) -> list[str]:
+    """The chosen ID is called a 'narrower child' (same sentence)."""
+    return [chosen] if chosen and any(chosen in {norm_id(x) for x in _ID_RE.findall(s)} and re.search(r"narrower child", s, re.I) for s in _SENT.split(think)) else []
+
+
+def names_no_id(think: str) -> bool:
+    return not _ID_RE.search(think)
+
+
+def first_person(think: str) -> list[str]:
+    return [m.group(0) for m in _FIRST_PERSON.finditer(think)]
+
+
+def however_but(think: str) -> int:
+    return len(_HOWEVER.findall(think))
+
+
+def boilerplate_no_child(think: str, chosen: str) -> list[str]:
+    """'No sub-technique detail is named, so the parent applies' while the chosen ID has no children in the pinned graph."""
+    return [m.group(0) for m in _NO_CHILD.finditer(think)] if chosen and has_children(chosen) is False else []
+
+
+@lru_cache(maxsize=1)
+def _name_index():
+    names, _, _ = ontology()
+    return sorted(((n.lower(), i) for i, ns in names.items() for n in ns if len(n) >= 10), key=lambda x: -len(x[0]))
+
+
+def relation_claims(think: str) -> list[dict]:
+    """Sentences with a relation word and at least one ID or resolvable name. verified: some pair of the sentence's IDs is related in the
+    pinned graph (either direction); otherwise unverifiable. A sentence with no ID or name is not a claim."""
+    out = []
+    for s in _SENT.split(think):
+        if not _REL_WORD.search(s):
+            continue
+        ids = {norm_id(m.group(0)) for m in _ID_RE.finditer(s)}
+        low = s.lower()
+        ids |= {i for n, i in _name_index() if n in low}
+        if not ids:
+            continue
+        ok = False
+        for a in ids:
+            for b in ids:
+                ga, gb = _node(a), _node(b)
+                if a != b and ga is not None and ga is gb and (nx.has_path(ga, a, b) or nx.has_path(ga, b, a)):
+                    ok = True
+        out.append({"ids": sorted(ids), "verified": ok})
+    return out
+
+
+def span4(think: str, description: str) -> bool:
+    """A verbatim run of 4 or more words from the description appears in the think block."""
+    d, t = _WORDS.findall(description.lower()), _WORDS.findall(think.lower())
+    grams = {tuple(d[i : i + 4]) for i in range(len(d) - 3)}
+    return any(tuple(t[i : i + 4]) in grams for i in range(len(t) - 3))
+
+
+def judge_think2(think: str, chosen: str) -> dict:
+    """Round-2 hard filters (each a list or bool; a trace is rejected if any `hard2_*` is truthy)."""
+    f = {"parent_no_children": parent_without_children(think), "bad_descendants": bad_descendants(think), "self_relation": self_relations(think),
+         "narrower_child": narrower_child_chosen(think, chosen), "no_id": names_no_id(think), "first_person": first_person(think),
+         "however_but": however_but(think) >= 2, "boilerplate": boilerplate_no_child(think, chosen)}
+    f["hard2"] = any(bool(v) for v in f.values())
+    return f
