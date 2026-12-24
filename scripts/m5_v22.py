@@ -107,12 +107,173 @@ def review(version: int) -> int:
     return 0
 
 
+def choose(js, pref: bool):
+    """V.choose2 with one optional key in front (the pre-registered fallback): no false D77 relation first."""
+    if not pref:
+        return V.choose2(js)
+    by_prompt, per, traces = collections.defaultdict(list), collections.defaultdict(list), []
+    for r, j in js:
+        if j["kept"]:
+            by_prompt[r["id"]].append((r, j))
+    for i in sorted(by_prompt):
+        ranked = sorted(by_prompt[i], key=lambda x: (bool(x[1]["mc_false"]), x[1]["unverifiable"] > 0, bool(x[1]["r2"]["boilerplate"]), not x[1]["span"], x[1]["hedges"], x[1]["think_tokens"], x[0]["sample"]))
+        for r, j in ranked:
+            if len(per[i]) < M.KEEP_MAX and j["trace"] not in {t["trace"] for t in per[i]}:
+                t = {"id": i, "sample": r["sample"], "teacher": V.ARM, "model": r["model_returned"], "trace": j["trace"], "think_tokens": j["think_tokens"],
+                     "chatter": j["chatter"], "prompt_version": M.PROMPT_VERSION_V2, "source": "v2b"}
+                per[i].append(t)
+                traces.append(t)
+    return traces, per
+
+
+def gates(rows, per, pf, emit) -> bool:
+    st = V.coverage(rows, per, pf)
+    ok = [len(per) >= V.V1_PROMPTS_WITH_TRACE]
+    emit(f"  gate prompts with a trace: {len(per)} (limit {V.V1_PROMPTS_WITH_TRACE}): {'PASS' if ok[0] else 'FAIL'}")
+    for key, name, limit in (("attack leaf", "ATT&CK leaf", 75.8), ("cwe leaf", "CWE leaf", 79.3)):
+        x, y, _ = st[key]
+        ok.append(round(100 * y / x, 1) >= limit)
+        emit(f"  gate {name} coverage: {y}/{x} = {100 * y / x:.1f}% (limit {limit}%): {'PASS' if ok[-1] else 'FAIL'}")
+    return all(ok)
+
+
+_PAT = re.compile(r"(?:child|children|descendant|descendants|more specific|narrower)[^.]{0,40}?\b(CWE-\d+)", re.I)
+_PAT2 = re.compile(r"\b(CWE-\d+)\b[^.]{0,60}?(?:is|as|are) (?:a |the )?(?:more specific|narrower|child)", re.I)
+
+
+def d75_regex(ts, by):
+    """The D75 regex: a child or narrower word near a CWE that is not under the gold CWE. Includes some negations and correct sentences."""
+    bad, n = set(), 0
+    for t in ts:
+        gold = by[t["id"]]["gold"]
+        if by[t["id"]]["family"] != "cwe":
+            continue
+        n += 1
+        g, th = R._node(gold), V.think_of(t["trace"])
+        for x in {m.group(1) for p in (_PAT, _PAT2) for m in p.finditer(th)}:
+            if g is not None and x != gold and g.has_node(x) and not nx.has_path(g, gold, x):
+                bad.add((t["id"], t["sample"]))
+    return bad, n
+
+
+def apply() -> int:
+    out = []
+    emit = lambda *x: (out.append(" ".join(str(i) for i in x)), print(*x))  # noqa: E731
+    rows, by, js = calls()
+    pf = V.F.parent_flags(rows)
+    sj = {(r["id"], r["sample"]): j for r, j in js}
+    load = lambda n: [json.loads(line) for line in (OUT / n).read_text().splitlines()]  # noqa: E731
+    v2, v21 = load("sft_traces_v2.jsonl"), load("traces_candidate_v21.jsonl")
+    keys = lambda ts: {(t["id"], t["sample"]) for t in ts}  # noqa: E731
+    base, base_per = V.choose2(js)
+    assert keys(base) == keys(v21), "the D76 selection is not reproduced"
+    flagged = keys([{"id": r["id"], "sample": r["sample"]} for r, _ in counts(js, by, emit)])
+    emit(f"selected in v2.1 and flagged by D77: {len(keys(v21) & flagged)} of {len(v21)}; in frozen v2: {sum(bool(sj[k]['mc_false']) for k in keys(v2))} of {len(v2)}")
+    for _, j in js:
+        j["kept_d76"] = j["kept"]
+        j["kept"] = j["kept"] and not j["mc_false"]
+    tr, per = choose(js, False)
+    emit(f"\nHARD REJECT: {len(tr)} traces for {len(per)} prompts; v2.1 traces dropped {len(keys(v21) - keys(tr))}, replacements {len(keys(tr) - keys(v21))}; prompts that lose all traces against v2.1: {len(set(base_per) - set(per))}, against v2: {len({t['id'] for t in v2} - set(per))}")
+    mode = "hard reject"
+    ok = gates(rows, per, pf, emit)
+    st = V.coverage(rows, per, pf)
+    emit("  " + "; ".join(f"{k} {st[k][1]}/{st[k][0]} ({100 * st[k][1] / st[k][0]:.1f}%)" for k in LABELS))
+    if not ok:
+        emit("  a coverage gate fails: the pre-registered fallback applies")
+        mode = "first selection preference (fallback)"
+        for _, j in js:
+            j["kept"] = j["kept_d76"]
+        tr, per = choose(js, True)
+        emit(f"\nFALLBACK, first selection preference: {len(tr)} traces for {len(per)} prompts; v2.1 traces dropped {len(keys(v21) - keys(tr))}, replacements {len(keys(tr) - keys(v21))}; prompts that lose all traces against v2.1: {len(set(base_per) - set(per))}, against v2: {len({t['id'] for t in v2} - set(per))}")
+        ok = gates(rows, per, pf, emit)
+    emit(f"\nFINAL CANDIDATE ({mode}): gates {'ALL PASS' if ok else 'NOT ALL PASS'}")
+    st = V.coverage(rows, per, pf)
+    v2_per, v21_per = collections.defaultdict(list), collections.defaultdict(list)
+    for ts, d in ((v2, v2_per), (v21, v21_per)):
+        for t in ts:
+            d[t["id"]].append(t)
+    s2, s21 = V.coverage(rows, v2_per, pf), V.coverage(rows, v21_per, pf)
+    for k in LABELS:
+        emit(f"  {k}: v2.2 {st[k][1]}/{st[k][0]} ({100 * st[k][1] / st[k][0]:.1f}%, {st[k][2]} traces); v2.1 {s21[k][1]} ({100 * s21[k][1] / s21[k][0]:.1f}%); v2 {s2[k][1]} ({100 * s2[k][1] / s2[k][0]:.1f}%, {s2[k][2]} traces)")
+    emit(f"  prompts that keep 2 traces: {sum(len(v) == 2 for v in per.values())} of {len(per)} (v2: {sum(len(v) == 2 for v in v2_per.values())} of {len(v2_per)})")
+    left = keys(tr) & flagged
+    emit(f"selected traces still flagged by D77: {len(left)}, in {len({i for i, _ in left})} prompts")
+    for name, ts in (("v2", v2), ("v2.1", v21), ("v2.2", tr)):
+        bad, n = d75_regex(ts, by)
+        emit(f"D75 regex, {name}: {len(bad)} of {n} NVD traces ({100 * len(bad) / n:.1f}%)" + (f"; not flagged by D77: {len(bad - left)}" if name == "v2.2" else ""))
+    emit("\nin-sample:")
+    items = [(int(a), b, int(c)) for a, b, c in (line.split("\t") for line in (OUT / "independent_read_30_v3_key.tsv").read_text().splitlines()[1:])]
+    for n, i, k in items:
+        if sj[(i, k)]["mc_false"] or sj[(i, k)]["sc_false"]:
+            emit(f"  v3 item [{n}]: D77 {[(c['low'], c['up'] or 'any anchor') for c in sj[(i, k)]['mc_false']]}, D76 {[c['id'] for c in sj[(i, k)]['sc_false']]}")
+    hit = {}
+    for b in re.split(r"^=== \[", (OUT / "audit100.txt").read_text(), flags=re.M)[1:]:
+        n, pid = int(b.split("]")[0]), b.split()[1]
+        t = [t for t in v2_per[pid] if t["trace"].strip() in b]
+        assert len(t) == 1, n
+        hit[n] = [(c["low"], c["up"] or "any anchor") for c in sj[(pid, t[0]["sample"])]["mc_false"]]
+    emit(f"  audited wrong relations flagged by D77: {[n for n in AUDIT_WRONG if hit[n]]}; not flagged: {[n for n in AUDIT_WRONG if not hit[n]]}")
+    emit(f"  other audited traces flagged: { {n: h for n, h in hit.items() if h and n not in AUDIT_WRONG} }")
+    CAND.write_text("".join(json.dumps(dict(t, source="v2.2"), sort_keys=True) + "\n" for t in tr))
+    (OUT / "gates_v22.txt").write_text("pass\n" if ok else "fail\n")
+    (OUT / "score_report_v22.txt").write_text("\n".join(out) + "\n")
+    return 0
+
+
+def export30(seed: int) -> int:
+    """17 ATT&CK and 13 NVD traces from the final candidate; no IDs or metadata; no prompt from an earlier read, audit or the unused v4 file."""
+    if (OUT / "gates_v22.txt").read_text().strip() != "pass":
+        print("the gates did not pass; nothing exported")
+        return 1
+    files = ["docs/m5_v21_rule.md", "docs/m5_v22_rule.md", "scripts/m5_v21.py", "scripts/m5_v22.py", "scripts/m5_v22_rules.py", "scripts/m5_rules.py", "scripts/m5_v2.py"]
+    dirty = subprocess.run(["git", "status", "--porcelain", *files], cwd=V.ROOT, capture_output=True, text=True, check=True).stdout
+    if dirty.strip():
+        print("the rule or its code is not committed; nothing exported:\n" + dirty)
+        return 1
+    target = OUT / "independent_read_30_v5.txt"
+    if target.exists():
+        print("the v5 file exists; not overwritten")
+        return 1
+    rows = {r["id"]: r for r in M.all_rows()}
+    spent = set()
+    full = V.ROOT / "outputs/m5_full"
+    for f in sorted([*full.glob("independent_read_*key.tsv"), *OUT.glob("independent_read_*key.tsv")]):
+        head, *body = f.read_text().splitlines()
+        got = {line.split("\t")[head.split("\t").index("id")] for line in body}
+        print(f"excluded: {f.name} {len(got)} prompts")
+        spent |= got
+    for f in sorted([*full.glob("audit100*.txt"), *OUT.glob("audit100*.txt")]):
+        got = {m.group(1) for m in re.finditer(r"^=== \[\d+\] (\S+) stratum", f.read_text(), re.M)}
+        print(f"excluded: {f.name} {len(got)} prompts")
+        spent |= got
+    assert spent <= set(rows), "an excluded ID is not an SFT-pool prompt"
+    rng, pick = random.Random(seed), []
+    traces = [json.loads(line) for line in CAND.read_text().splitlines()]
+    for fam, k in (("attack", 17), ("cwe", 13)):
+        prompts = collections.defaultdict(list)
+        for t in traces:
+            if rows[t["id"]]["family"] == fam and t["id"] not in spent:
+                prompts[t["id"]].append(t)
+        pick += [rng.choice(prompts[i]) for i in rng.sample(sorted(prompts), k)]  # one trace per prompt
+    rng.shuffle(pick)
+    target.write_text("\n----------------------------------------\n".join(f"[{n}]\nDescription:\n{rows[t['id']]['text'].strip()}\n\nResponse:\n{t['trace']}\n" for n, t in enumerate(pick, 1)))
+    (OUT / "independent_read_30_v5_key.tsv").write_text("number\tid\tsample\n" + "".join(f"{n}\t{t['id']}\t{t['sample']}\n" for n, t in enumerate(pick, 1)))
+    print(f"exported {len(pick)} traces, seed {seed}, {len({t['id'] for t in pick})} distinct prompts, overlap with {len(spent)} excluded prompts: {len({t['id'] for t in pick} & spent)}; IDs in the text file: {sum(t['id'] in target.read_text() for t in pick)}")
+    return 0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--review", type=int)
+    ap.add_argument("--apply", action="store_true")
+    ap.add_argument("--export30", action="store_true")
     a = ap.parse_args()
     if a.review is not None:
         return review(a.review)
+    if a.apply:
+        return apply()
+    if a.export30:
+        return export30(770531)
     ap.print_help()
     return 0
 
