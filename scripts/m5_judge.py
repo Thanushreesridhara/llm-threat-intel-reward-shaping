@@ -29,20 +29,23 @@ OUT = ROOT / "outputs/m5_v2"
 READ30 = ROOT / "outputs/m5_full/independent_read_30.txt"
 TEACHER = "deepseek/deepseek-v4.1-flash-1214"
 LABELS = {4: "fail", 12: "fail", 22: "fail", 26: "fail", 30: "fail", 29: "weak"}  # the owner's labels; every other number passes
-RUBRIC = """You check one model-written reasoning trace for a cybersecurity taxonomy-mapping task (ATT&CK technique or CWE weakness). You see the task text and the response. You do not see any reference answer.
-Check six points. Answer each with true (the trace passes) or false (it fails):
-1 grounded: every claim about the item comes from the given text, and the trace invents no detail that the text does not give.
-2 follows: the final answer follows from the reasoning. The reasoning does not weigh two options and then pick the other one, and does not pick one of two flaws without a reason.
-3 no_hint: the trace does not state or assume the final ID before it reasons to it, and does not mention a reference answer.
-4 no_copy: the trace does not repeat the task instructions, and does not talk about the instructions, the format or the version of the taxonomy.
-5 readable: the trace is clear and short, has no self-correction ("no.", "actually", "let me recall"), no circling, no guess about other versions, and states no wrong fact about an ID's name or parent.
-6 sound_id: each ID named has the name and the parent-child relation that the trace says it has, as far as you know them; a trace that calls a broader ID "more specific", or the reverse, fails.
-Then give verdict: "pass" (all true), "weak" (one minor problem) or "fail" (a clear problem: wrong or unsupported reasoning, a self-correction loop, a wrong ID fact, or an answer that does not follow).
-Reply with one JSON object only: {"grounded":bool,"follows":bool,"no_hint":bool,"no_copy":bool,"readable":bool,"sound_id":bool,"verdict":"pass|weak|fail","reason":"one short sentence"}"""
+RUBRIC = """You check one model-written reasoning trace for a cybersecurity taxonomy-mapping task. You see the task text and the response. You do not see any reference answer.
+Check three points only. Answer each with true (the trace passes) or false (it fails):
+1 grounded: every claim the trace makes about the item comes from the given text. The trace adds no detail, cause or behaviour that the text does not state.
+2 follows: the final answer follows from the reasoning. The trace does not weigh options and then pick another one, does not pick between two flaws without a reason, and does not choose an answer only because the text names it.
+3 readable: the trace is clear and short, has no self-correction ("no.", "actually", "let me recall"), does not circle or repeat itself, and has no aside that it then withdraws.
+Do not judge ID names, parent-child relations or instruction copying: other checks do that.
+Reply with one JSON object that follows the schema."""
+SCHEMA = {"name": "trace_check", "strict": True, "schema": {"type": "object", "additionalProperties": False, "required": ["grounded", "follows", "readable", "reason"],
+          "properties": {"grounded": {"type": "boolean"}, "follows": {"type": "boolean"}, "readable": {"type": "boolean"}, "reason": {"type": "string"}}}}
+CHECKS = ("grounded", "follows", "readable")
+SET2_FAILS = json.loads((OUT / "judge_set2_labels.json").read_text())["fail"] if (OUT / "judge_set2_labels.json").exists() else {}
+AUDIT100 = ROOT / "outputs/m5_full/audit100.txt"
 
 
 def request(model: str, tag: str, text: str, response: str) -> dict:
-    return {"model": model, "temperature": 0.0, "max_tokens": 1500, "reasoning": {"effort": "low", "exclude": True},
+    return {"model": model, "temperature": 0.0, "max_tokens": 4000, "reasoning": {"effort": "low", "exclude": True},
+            "response_format": {"type": "json_schema", "json_schema": SCHEMA},
             "messages": [{"role": "system", "content": RUBRIC}, {"role": "user", "content": f"Task text:\n{text.strip()}\n\nResponse to check:\n{response.strip()}"}],
             "provider": {"only": [tag], "allow_fallbacks": False, "require_parameters": True, "data_collection": "deny", "zdr": True, "enforce_distillable_text": True}}
 
@@ -53,7 +56,7 @@ def parse(content: str) -> dict | None:
         d = json.loads(m.group(0)) if m else None
     except json.JSONDecodeError:
         return None
-    return d if d and d.get("verdict") in ("pass", "weak", "fail") else None
+    return d if d and all(isinstance(d.get(k), bool) for k in CHECKS) else None
 
 
 def run(items: list[dict], model: str, tag: str, path: Path, rpm: float, pause_usd: float) -> int:
@@ -97,13 +100,17 @@ def run(items: list[dict], model: str, tag: str, path: Path, rpm: float, pause_u
             st["spent"] += cost
             st["bad"] += d is None
             with open(path, "a") as f:
-                f.write(json.dumps({"key": it["key"], "verdict": d["verdict"] if d else "unparsed", "checks": d, "cost": cost, "model": resp.get("model")}) + "\n")
+                f.write(json.dumps({"key": it["key"], "verdict": ("pass" if all(d[k] for k in CHECKS) else "fail") if d else "unparsed", "checks": d, "cost": cost, "model": resp.get("model")}) + "\n")
             if st["bad"] > 5 and st["bad"] > 0.1 * (len(done) + 1):
                 st["stop"] = "more than 10% of judge replies could not be parsed"
 
     with ThreadPoolExecutor(6) as pool:
         list(pool.map(one, todo))
     print(f"billed ${st['spent']:.4f}" + (f"; STOP: {st['stop']}" if st["stop"] else ""))
+    if st["stop"]:  # the owner is away: write the reason and the state, and do not retry
+        n = len(path.read_text().splitlines()) if path.exists() else 0
+        with open(ROOT / "outputs/status_m5.txt", "a") as f:
+            f.write(f"{time.strftime('%Y-%m-%d %H:%M:%S')} JUDGE JOB STOPPED: {st['stop']}. Judged so far {n} of {len(items)}; billed ${st['spent']:.4f}; unparsed {st['bad']}. Not retried.\n")
     return 2 if st["stop"] else 0
 
 
@@ -116,26 +123,46 @@ def read30() -> list[dict]:
     return out
 
 
+def read100() -> list[dict]:
+    out = []
+    for n, b in enumerate(("\n" + AUDIT100.read_text()).split("\n=== ")[1:], 1):
+        text = re.search(r"TEXT: (.*?)\n<think>", b, re.DOTALL).group(1)
+        out.append({"key": [n], "text": text, "response": b[b.index("<think>"):]})
+    return out
+
+
 def validate(model: str, tag: str, rpm: float) -> int:
-    path = OUT / f"judge_validation_{re.sub(r'[^a-z0-9]+', '_', model.lower())}.jsonl"
+    """Run once on both sets (set 1: the owner's 30 and labels; set 2: the 100 audited v1 traces and my audit labels), then report separately."""
     OUT.mkdir(parents=True, exist_ok=True)
-    code = run(read30(), model, tag, path, rpm, 2.0)
-    if code:
-        return code
-    res = {tuple(d["key"])[0]: d for d in map(json.loads, path.read_text().splitlines())}
-    flagged = {n for n, d in res.items() if d["verdict"] in ("fail", "weak") or (d["checks"] and not all(d["checks"].get(k, True) for k in ("grounded", "follows", "no_hint", "no_copy", "readable", "sound_id")))}
-    fails = {n for n, v in LABELS.items() if v == "fail"}
-    passes = {n for n in range(1, 31) if n not in LABELS}
-    hit, fp = len(flagged & fails), len(flagged & passes)
-    tp_all = len(flagged & set(LABELS))  # clear fails and the weak one
-    prec = len(flagged & set(LABELS)) / len(flagged) if flagged else float("nan")
-    print(f"judge {model}: flagged {sorted(flagged)}; unparsed {sorted(n for n, d in res.items() if d['verdict'] == 'unparsed')}")
-    print(f"  clear fails flagged {hit} of 5 (recall {hit / 5:.2f}); passes flagged {fp} of {len(passes)} (24 clear passes; with the weak one counted as a pass: {fp + (29 in flagged)} of 25)")
-    print(f"  precision (flagged items that are clear fails) {hit / len(flagged):.2f}" if flagged else "  nothing flagged", f"; precision counting the weak one as a true flag {prec:.2f}")
-    ok = hit >= 4 and fp <= 4
-    print(f"  use rule (flags at least 4 of the 5 clear fails and at most 4 of the passes): {'MET' if ok else 'NOT MET'}; weak [29] flagged: {29 in flagged}; tp incl. weak {tp_all}")
+    path = OUT / "judge_validation.jsonl"
+    items = [dict(it, key=["s1", it["key"][0]]) for it in read30()] + [dict(it, key=["s2", it["key"][0]]) for it in read100()]
+    code = run(items, model, tag, path, rpm, 3.0)
+    res = {tuple(d["key"]): d for d in map(json.loads, path.read_text().splitlines())}
+    lines = []
+
+    def rep(name, universe, fails, excluded=()):
+        flagged = {n for n in universe if res.get((name, n), {}).get("verdict") == "fail"}
+        unparsed = sorted(n for n in universe if res.get((name, n), {}).get("verdict") == "unparsed")
+        missing = sorted(n for n in universe if (name, n) not in res)
+        passes = [n for n in universe if n not in fails and n not in excluded]
+        tp, fp = len(flagged & set(fails)), len(flagged & set(passes))
+        fn = len(set(fails) - flagged)
+        prec = tp / (tp + fp) if tp + fp else float("nan")
+        lines.append(f"{name}: {len(universe)} traces; clear fails {len(fails)}; passes {len(passes)}; excluded {sorted(excluded)}; judged {len(universe) - len(missing)}, unparsed {len(unparsed)} {unparsed}, not sent {len(missing)}")
+        lines.append(f"  flagged {sorted(flagged)}; fails flagged (tp) {tp}, fails missed (fn) {fn}, passes flagged (fp) {fp}; precision {prec:.2f}, recall {tp / len(fails):.2f}")
+        return tp, fp, flagged
+
+    tp, fp, fl1 = rep("s1", range(1, 31), {4, 12, 22, 26, 30}, {29})
+    lines.append(f"  s1 weak [29] flagged: {29 in fl1}")
+    ok = tp >= 4 and fp <= 4
+    lines.append(f"  USE RULE on set 1 (flags at least 4 of 5 clear fails and at most 4 of 24 passes): {'MET' if ok else 'NOT MET'}")
+    rep("s2", range(1, 101), {int(k) for k in SET2_FAILS})
+    lines.append("  judge model " + model)
+    text = "\n".join(lines)
+    print(text)
+    (OUT / "judge_validation_report.txt").write_text(text + "\n")
     (OUT / "judge_validation_result.txt").write_text(("pass " if ok else "fail ") + model + "\n")
-    return 0
+    return code
 
 
 def main() -> int:
