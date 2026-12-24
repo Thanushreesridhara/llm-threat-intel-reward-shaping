@@ -39,7 +39,7 @@ def scored():
     here = Path(__file__).resolve().parent
     h = hashlib.sha256((OUT / "arm_B.jsonl").read_bytes())
     for f in sorted([*here.glob("m4_*.py"), *here.glob("m5_*.py"), *(V.ROOT / "src").rglob("*.py")]):
-        if not f.name.startswith("m5_v22"):
+        if not f.name.startswith(("m5_v22", "m5_v23", "m5_extract")):  # these build on the scores, they do not change them
             h.update(f.read_bytes())
     cache = OUT / "cache_scored_d76.pkl"  # written and read only by this script
     if cache.exists():
