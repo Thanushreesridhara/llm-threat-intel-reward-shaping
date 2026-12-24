@@ -1,0 +1,26 @@
+# M5 v2.1 rule: false single-ID relation claims (D76, 2026-12-24)
+
+Written after the owner's v3 read and the D75 audit, before any computation with this rule. v2 stays frozen (SHA-256 `b78e4402...`). This rule only builds a v2.1 candidate; nothing is frozen. All earlier hard filters and the D74 selection order are unchanged.
+
+## What it rejects
+A **single-ID relation claim** is a sentence of the think block (split after `.`, `!`, `?`) that names exactly one distinct ID or pinned name (names of 10 or more characters, lower case, as in D73), and in which a relation phrase is attached to that ID. **Attached** means one of:
+- after the phrase: the phrase, then optionally a comma, then optionally `such as`, `like`, `e.g.`, `i.e.`, `for example`, `including`, `named`, `called`, a parenthesis, then optionally `the`, `a`, `an`, `CWE`, `technique`, `weakness`, `class`, `ID`, then the ID or name. Nothing else may sit between them. ("no detail defining a narrower child, so the broader CWE-190" is therefore not a claim about a child.)
+- before the phrase: the ID or name, optionally a parenthesis, optionally `is`, `are`, `as`, `being`, `would be`, then optionally `a`, `an`, `the`, `broad`, `broader`, then the phrase.
+
+Phrases: DOWN (the ID is below something) = `more specific`, `narrower`, `child`, `children`, `descendant(s)`, `sub-technique(s)`, `subtype(s)`, `variant(s)`. UP (the ID is above something) = `broader`, `more general`, `more generic`, `parent`.
+
+**Negation:** a phrase with `not`, `no`, `n't`, `never`, `nor`, `neither` or `without` within the 30 characters before it is skipped ("X is not a child").
+
+**Anchors:** the chosen ID (the answer) and every ID named anywhere in the same think block, except the ID being checked, in the same graph (CWE views 1000 and 1003, or ATT&CK techniques and sub-techniques, the graphs the rewards use).
+
+**False claim (hard reject):**
+- DOWN: the ID is not a descendant of any anchor. With no anchor the claim cannot be checked and passes.
+- UP: the ID has no descendants in the pinned graph, or the ID is not the chosen ID and is not an ancestor of any anchor. (A chosen ID called "the broader CWE-190" is correct if it has children; that is the normal sentence for a parent-level label.)
+
+An ID or name not in the pinned ontology is not judged here (D73 already handles it).
+
+## Review step (D76)
+Before applying the rule, 20 flagged sentences are read by hand. If the rule flags correct sentences, it is narrowed and the change is recorded below as an amendment, with a new hash, before the narrowed rule is applied.
+
+## Gates (unchanged, D73)
+Prompts with a trace at least 1,397; ATT&CK leaf coverage at least 75.8%; CWE leaf at least 79.3%. A failed gate is reported and no rule is loosened. v2.1 is not frozen until the owner has read a fresh 30 (at most 3 clear failures) and the audit passes.
