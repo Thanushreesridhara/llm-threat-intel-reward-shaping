@@ -272,7 +272,7 @@ def instruction_ngrams(mode: str, n: int = COPY_WORDS) -> set:
         src = pr.V1 if PROMPT_SET == "v1" else {"CWE_TASK": pr.CWE_TASK, "ATTACK_TASK": pr.ATTACK_TASK, "TEACHER_SYSTEM_NONTHINK": pr.TEACHER_SYSTEM_NONTHINK, "TEACHER_SYSTEM_NATIVE": pr.TEACHER_SYSTEM_NATIVE}
         system = src["TEACHER_SYSTEM_NATIVE"] if mode == "native" else src["TEACHER_SYSTEM_NONTHINK"]
         grams = set()
-        for part in (system, src["CWE_TASK"].replace("{text}", ""), src["ATTACK_TASK"].replace("{text}", ""), pr.FORMAT.format(example=pr.EXAMPLES["cwe"])):
+        for part in (system, src["CWE_TASK"].replace("{text}", ""), src["ATTACK_TASK"].replace("{text}", ""), *(pr.FORMAT.format(example=e) for e in pr.EXAMPLES.values())):  # both family examples, as the teacher receives them
             w = _words(part)
             grams |= {tuple(w[i : i + n]) for i in range(len(w) - n + 1)}
         _instr_cache[(mode, n, PROMPT_SET)] = grams
