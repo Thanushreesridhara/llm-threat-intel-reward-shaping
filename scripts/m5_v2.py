@@ -87,15 +87,15 @@ def rescore2(path: Path, rows_by_id: dict):
     return js
 
 
-def choose2(js, keep_max: int = M.KEEP_MAX):
-    """docs/m5_v2_selection_rule.md: no unverifiable claim, description span, fewer hedges, shorter, lowest sample."""
+def choose2(js, keep_max: int = M.KEEP_MAX, boiler_pref: bool = True):
+    """docs/m5_v2_selection_rule.md (D74): no unverifiable claim, no boilerplate on a leaf, description span, fewer hedges, shorter, lowest sample."""
     per, traces = collections.defaultdict(list), []
     by_prompt = collections.defaultdict(list)
     for r, j in js:
         if j["kept"]:
             by_prompt[r["id"]].append((r, j))
     for i in sorted(by_prompt):
-        for r, j in sorted(by_prompt[i], key=lambda x: (x[1]["unverifiable"] > 0, not x[1]["span"], x[1]["hedges"], x[1]["think_tokens"], x[0]["sample"])):
+        for r, j in sorted(by_prompt[i], key=lambda x: (x[1]["unverifiable"] > 0, bool(x[1]["r2"]["boilerplate"]) if boiler_pref else False, not x[1]["span"], x[1]["hedges"], x[1]["think_tokens"], x[0]["sample"])):
             if len(per[i]) < keep_max and j["trace"] not in {t["trace"] for t in per[i]}:
                 t = {"id": i, "sample": r["sample"], "teacher": ARM, "model": r["model_returned"], "trace": j["trace"], "think_tokens": j["think_tokens"],
                      "chatter": j["chatter"], "prompt_version": M.PROMPT_VERSION_V2, "source": "v2b"}
@@ -281,9 +281,7 @@ def freeze() -> int:
 
 
 def score2(emit) -> int:
-    """Round 2 (D73): the new hard filters, the new selection rule, the gates, the comparison with the owner's 30-trace read."""
-    import shutil
-
+    """Round 2 (D73) with the D74 amendment: boilerplate on a leaf is a selection preference, not a hard filter."""
     rows = M.all_rows()
     by = {r["id"]: r for r in rows}
     js = rescore2(OUT / "arm_B.jsonl", by)
@@ -291,9 +289,9 @@ def score2(emit) -> int:
     pool = [(r, j) for r, j in js if j["kept_r1"]]
     p_before = {r["id"] for r, _ in pool}
     emit(f"v2 run: {n} calls; kept under round 1 (all earlier rules): {len(pool)} calls, {len(p_before)} prompts")
-    emit("\nround-2 hard filters. 'alone' = calls flagged among the round-1 kept calls; 'prompts lost alone' = prompts whose every round-1 kept call is flagged by this rule;")
-    emit("'sequential' = calls and prompts removed when the rules are applied in this order.")
-    keys = ["parent_no_children", "bad_descendants", "self_relation", "narrower_child", "no_id", "first_person", "however_but", "boilerplate"]
+    emit("\nround-2 hard filters (D74: seven rules; boilerplate is not one of them). 'alone' = calls flagged among the round-1 kept calls; 'prompts lost alone' = prompts whose every")
+    emit("round-1 kept call is flagged by this rule; 'sequential' = calls and prompts removed when the rules are applied in this order.")
+    keys = ["parent_no_children", "bad_descendants", "self_relation", "narrower_child", "no_id", "first_person", "however_but"]
     cur = list(pool)
     for k in keys:
         alone = [(r, j) for r, j in pool if j["r2"][k]]
@@ -301,18 +299,18 @@ def score2(emit) -> int:
         left_before = {r["id"] for r, _ in cur}
         seq = sum(bool(j["r2"][k]) for r, j in cur)
         cur = [(r, j) for r, j in cur if not j["r2"][k]]
-        left_after = {r["id"] for r, _ in cur}
-        emit(f"  {k}: alone {len(alone)} calls, {len(lost_alone)} prompts lost; sequential {seq} removed, calls left {len(cur)}, prompts lost {len(left_before - left_after)}")
+        emit(f"  {k}: alone {len(alone)} calls, {len(lost_alone)} prompts lost; sequential {seq} removed, calls left {len(cur)}, prompts lost {len(left_before - {r['id'] for r, _ in cur})}")
     kept = [(r, j) for r, j in js if j["kept"]]
     p_after = {r["id"] for r, _ in kept}
-    emit(f"all round-2 rules together: {len(pool) - len(kept)} calls removed ({len(kept)} kept of {n}, {100 * len(kept) / n:.1f}%); prompts with a kept call {len(p_before)} -> {len(p_after)} (lost {len(p_before - p_after)})")
-    # the owner's read of the 30 v2 traces
+    emit(f"all seven together: {len(pool) - len(kept)} calls removed ({len(kept)} kept of {n}, {100 * len(kept) / n:.1f}%); prompts with a kept call {len(p_before)} -> {len(p_after)} (lost {len(p_before - p_after)})")
+    bp = [(r, j) for r, j in kept if j["r2"]["boilerplate"]]
+    emit(f"boilerplate on a leaf (a preference now): {len(bp)} of the {len(kept)} kept calls; prompts where every kept call has it: {len({r['id'] for r, _ in bp} - {r['id'] for r, j in kept if not j['r2']['boilerplate']})}")
     key = [line.split("\t") for line in (OUT / "independent_read_30_v2_key.tsv").read_text().splitlines()[1:]]
     known = {2, 8, 11, 13, 21, 30}
     cj = {(r["id"], r["sample"]): j for r, j in js}
     traces, per = choose2(js)
     sel = {(t["id"], t["sample"]) for t in traces}
-    emit("\nthe owner's 30 v2 traces (6 clear failures: [2], [8], [11], [13], [21], [30]); the round-2 filters were written after this read:")
+    emit("\nthe owner's 30 v2 traces (6 clear failures; the round-2 filters were written after this read):")
     fk = fo = 0
     for num, i, smp in key:
         j = cj[(i, int(smp))]
@@ -320,38 +318,39 @@ def score2(emit) -> int:
         if int(num) in known:
             fk += bool(flags)
             emit(f"  [{num}] KNOWN FAIL flagged by {flags or 'none'}; selected under the new rule: {(i, int(smp)) in sel}")
-        else:
-            fo += bool(flags)
-            if flags:
-                emit(f"  [{num}] other trace flagged by {flags}")
-    emit(f"  round-2 filters flag {fk} of the 6 known failures and {fo} of the other 24; selected under the new rule: {sum((i, int(sm)) in sel for nu, i, sm in key if int(nu) in known)} of the 6 and {sum((i, int(sm)) in sel for nu, i, sm in key if int(nu) not in known)} of the 24")
-    # selection
-    old = OUT / "traces_candidate.jsonl"
-    if old.exists() and not (OUT / "traces_candidate_v2a.jsonl").exists():
-        shutil.copy(old, OUT / "traces_candidate_v2a.jsonl")
-    stats, pf = report(rows, js, traces, per, emit, "v2 selection, round 2 (docs/m5_v2_selection_rule.md)")
-    two = sum(len(v) == 2 for v in per.values())
-    emit(f"prompts that keep 2 traces: {two} of {len(per)} (1 trace: {len(per) - two})")
-    ph = re.compile(r"defin(?:ing|es|e)\b[^.]{0,40}\bdetail|detail[^.]{0,30}\bdefin", re.I)
-    emit(f"'defining detail' phrase in {sum(bool(ph.search(think_of(t['trace']))) for t in traces)} of {len(traces)} selected traces ({100 * sum(bool(ph.search(think_of(t['trace']))) for t in traces) / len(traces):.0f}%); round 1 selection had 66%")
+        elif flags:
+            fo += 1
+            emit(f"  [{num}] other trace flagged by {flags}")
+    emit(f"  hard filters flag {fk} of the 6 known failures and {fo} of the other 24; selected: {sum((i, int(sm)) in sel for nu, i, sm in key if int(nu) in known)} of the 6, {sum((i, int(sm)) in sel for nu, i, sm in key if int(nu) not in known)} of the 24")
     sj = {(r["id"], r["sample"]): j for r, j in js}
-    emit(f"selected traces: description span {sum(sj[(t['id'], t['sample'])]['span'] for t in traces)}, zero unverifiable relation claims {sum(sj[(t['id'], t['sample'])]['unverifiable'] == 0 for t in traces)}, mean hedge words {sum(sj[(t['id'], t['sample'])]['hedges'] for t in traces) / len(traces):.2f}; of {len(traces)}")
-    emit("v1 for comparison (frozen, D72): ATT&CK leaf 724/896, ATT&CK parent-level 59/104, CWE leaf 209/248, CWE parent-level 405/752; CWE-119 13/60, CWE-77 0/11, CWE-74 0/6, CWE-668 0/5, CWE-284 1/8, CWE-20 21/60, CWE-200 24/53")
-    emit("\nselection gates (D73):")
-    g1 = len(per) >= V1_PROMPTS_WITH_TRACE
-    emit(f"  prompts with a trace {len(per)} >= {V1_PROMPTS_WITH_TRACE}: {'PASS' if g1 else 'FAIL'}")
-    gates = [g1]
-    for fam, label in (("attack", "ATT&CK"), ("cwe", "CWE")):
-        a, b = V1_LEAF[fam]
-        x, y, _ = stats[f"{fam} leaf"]
-        drop = 100 * a / b - 100 * y / x
-        g = drop <= MAX_LEAF_DROP_POINTS
-        gates.append(g)
-        emit(f"  {label} leaf coverage {100 * y / x:.1f}% vs v1 {100 * a / b:.1f}%: change {-drop:+.1f} points (allowed drop {MAX_LEAF_DROP_POINTS:.0f}): {'PASS' if g else 'FAIL'}")
-    emit("coverage gates " + ("ALL PASS" if all(gates) else "NOT ALL PASS; reported, no rule loosened"))
-    (OUT / "gates.txt").write_text("pass\n" if all(gates) else "fail\n")
-    (OUT / "audit_result.txt").write_text("not run for the round-2 selection\n")
-    (OUT / "traces_candidate.jsonl").write_text("".join(json.dumps(t, sort_keys=True) + "\n" for t in traces))
+    ph = re.compile(r"defin(?:ing|es|e)\b[^.]{0,40}\bdetail|detail[^.]{0,30}\bdefin", re.I)
+    results = {}
+    for tag, pref in (("WITH the boilerplate preference (the amended rule)", True), ("WITHOUT the boilerplate preference (for comparison)", False)):
+        tr, pr = choose2(js, boiler_pref=pref)
+        emit(f"\n=============== {tag}")
+        stats, pf = report(rows, js, tr, pr, emit, "v2 selection")
+        two = sum(len(v) == 2 for v in pr.values())
+        emit(f"prompts that keep 2 traces: {two} of {len(pr)} (1 trace: {len(pr) - two})")
+        phn = sum(bool(ph.search(think_of(t['trace']))) for t in tr)
+        emit(f"'defining detail' phrase in {phn} of {len(tr)} selected traces ({100 * phn / len(tr):.0f}%)")
+        emit(f"selected traces: description span {sum(sj[(t['id'], t['sample'])]['span'] for t in tr)}, zero unverifiable relation claims {sum(sj[(t['id'], t['sample'])]['unverifiable'] == 0 for t in tr)}, boilerplate on a leaf {sum(bool(sj[(t['id'], t['sample'])]['r2']['boilerplate']) for t in tr)}, mean hedge words {sum(sj[(t['id'], t['sample'])]['hedges'] for t in tr) / len(tr):.2f}; of {len(tr)}")
+        g1 = len(pr) >= V1_PROMPTS_WITH_TRACE
+        emit(f"gate: prompts with a trace {len(pr)} >= {V1_PROMPTS_WITH_TRACE}: {'PASS' if g1 else 'FAIL'}")
+        gates = [g1]
+        for fam, label in (("attack", "ATT&CK"), ("cwe", "CWE")):
+            a_, b_ = V1_LEAF[fam]
+            x, y, _ = stats[f"{fam} leaf"]
+            drop = 100 * a_ / b_ - 100 * y / x
+            g = drop <= MAX_LEAF_DROP_POINTS
+            gates.append(g)
+            emit(f"gate: {label} leaf coverage {100 * y / x:.1f}% vs v1 {100 * a_ / b_:.1f}%: change {-drop:+.1f} points (allowed drop {MAX_LEAF_DROP_POINTS:.0f}): {'PASS' if g else 'FAIL'}")
+        emit("coverage gates " + ("ALL PASS" if all(gates) else "NOT ALL PASS"))
+        results[pref] = (tr, all(gates))
+    emit("\nv1 for comparison (frozen, D72): ATT&CK leaf 724/896, ATT&CK parent-level 59/104, CWE leaf 209/248, CWE parent-level 405/752; CWE-119 13/60, CWE-77 0/11, CWE-74 0/6, CWE-668 0/5, CWE-284 1/8, CWE-20 21/60, CWE-200 24/53")
+    (OUT / "gates.txt").write_text("pass\n" if results[True][1] else "fail\n")
+    (OUT / "audit_result.txt").write_text("not run for the amended selection\n")
+    (OUT / "traces_candidate.jsonl").write_text("".join(json.dumps(t, sort_keys=True) + "\n" for t in results[True][0]))
+    (OUT / "traces_candidate_noboiler.jsonl").write_text("".join(json.dumps(t, sort_keys=True) + "\n" for t in results[False][0]))
     return 0
 
 

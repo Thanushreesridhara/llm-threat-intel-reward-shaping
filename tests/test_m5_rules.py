@@ -56,7 +56,10 @@ def test_round2_filters(onto):
     assert not m5_rules.parent_without_children("CWE-79 is a parent of CWE-80.")
     assert m5_rules.bad_descendants("More specific children of CWE-611 (e.g., CWE-918 SSRF) are not stated.")
     assert m5_rules.self_relations("CWE-352 and its child CWE-352 variants")
-    assert m5_rules.narrower_child_chosen("A narrower child like CWE-918 has no detail.", "CWE-918")
+    assert m5_rules.narrower_child_chosen("A narrower child like CWE-918 has no detail, so the broader CWE-918 is supported.", "CWE-918")
+    assert not m5_rules.narrower_child_chosen("No detail defines a narrower child, so the broader CWE-476 is supported.", "CWE-476")
+    assert not m5_rules.narrower_child_chosen("T1059.001 is a narrower child of T1059 and fits the text.", "T1059.001")
+    assert not m5_rules.self_relations("T1543.003 (a sub-technique of T1543) versus the broader T1543.")
     assert m5_rules.names_no_id("The broad class is supported.")
     assert m5_rules.first_person("I'll choose the broader ID.") and m5_rules.first_person("Let me check.")
     assert m5_rules.however_but("However, a. But b.") == 2

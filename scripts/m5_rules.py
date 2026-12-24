@@ -288,16 +288,26 @@ def bad_descendants(think: str) -> list[str]:
 
 
 def self_relations(think: str) -> list[str]:
-    """An ID listed as its own child or parent."""
+    """An ID listed as its own child or parent. A first mention that sits inside 'sub-technique of X' or 'under X' is not the claimed pair (D74 fix)."""
     out = [f"{norm_id(m.group(1))} is its own parent or child" for m in _ITSELF.finditer(think)]
     for rx in (_REL_AFTER, _REL_IS, _CHILD_OF, _PARENT_OF):
-        out += [f"{norm_id(m.group(1))} related to itself" for m in rx.finditer(think) if norm_id(m.group(1)) == norm_id(m.group(len(m.groups())))]
+        for m in rx.finditer(think):
+            if norm_id(m.group(1)) == norm_id(m.group(len(m.groups()))) and not re.search(r"\b(?:of|under)\s+[^.;()]{0,25}$", think[max(0, m.start(1) - 40) : m.start(1)], re.I):
+                out.append(f"{norm_id(m.group(1))} related to itself")
     return out
 
 
 def narrower_child_chosen(think: str, chosen: str) -> list[str]:
-    """The chosen ID is called a 'narrower child' (same sentence)."""
-    return [chosen] if chosen and any(chosen in {norm_id(x) for x in _ID_RE.findall(s)} and re.search(r"narrower child", s, re.I) for s in _SENT.split(think)) else []
+    """The chosen ID is called a 'narrower child' AND is also called the broader / parent ID in the same think block (a contradiction).
+    A chosen child that is correctly called a child is fine. D74 fix: the first version flagged any sentence with the chosen ID and the phrase
+    'narrower child', which also caught 'no detail defining a narrower child, so the broader CWE-X' (a correct sentence)."""
+    if not chosen:
+        return []
+    c = re.escape(chosen)
+    skip = r"(?!(?:of|under|versus|vs|or|and|beyond|broader|parent|general|so|choose|than|besides)\b)"
+    called_child = re.search(rf"narrower child\s*\(?\s*(?:like|such as|e\.g\.,?)\s*(?:{skip}[a-z'\-]+\s+){{0,2}}?{c}(?![A-Za-z0-9]|\.\d|'s|\u2019s)(?!\s+(?:variants?|children|descendants?|subtypes?))|{c}(?![A-Za-z0-9]|\.\d)[^.;?\n]{{0,40}}\b(?:is|as|being)\s+(?:a|the)\s+narrower child", think, re.I)
+    called_broader = re.search(rf"\b(?:broader|parent|more general)\s+(?:[\w'\-]+\s+){{0,2}}?{c}(?![A-Za-z0-9]|\.\d)|{c}(?![A-Za-z0-9]|\.\d)[^.;?\n]{{0,30}}\bis\s+(?:the\s+|a\s+)?(?:broader|parent)\b", think, re.I)
+    return [chosen] if called_child and called_broader else []
 
 
 def names_no_id(think: str) -> bool:
@@ -357,5 +367,5 @@ def judge_think2(think: str, chosen: str) -> dict:
     f = {"parent_no_children": parent_without_children(think), "bad_descendants": bad_descendants(think), "self_relation": self_relations(think),
          "narrower_child": narrower_child_chosen(think, chosen), "no_id": names_no_id(think), "first_person": first_person(think),
          "however_but": however_but(think) >= 2, "boilerplate": boilerplate_no_child(think, chosen)}
-    f["hard2"] = any(bool(v) for v in f.values())
+    f["hard2"] = any(bool(v) for k, v in f.items() if k != "boilerplate")  # D74: boilerplate on a leaf is a selection preference, not a filter
     return f

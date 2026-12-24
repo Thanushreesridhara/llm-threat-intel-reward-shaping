@@ -370,7 +370,7 @@ State on 2026-12-23: the arm B run is done and the trace set is frozen (D72). Th
 
 Update on 2026-12-24 (D73): the prompt wording changed. The student and teacher prompts now ask for the ID the text supports. A more specific child ID needs a stated defining detail. The v1 set stays frozen. A v2 run (`scripts/m5_v2.py`, 8 samples per prompt) is done. Its candidate set is not frozen yet. It waits for the owner's read of 30 traces. The new keep rules are in `scripts/m5_rules.py`. The judge-model screen did not meet its use rule. It is not used.
 
-The owner read 30 v2 traces and found 6 clear failures. The gate allows 3. Round-2 filters and a new selection rule (`docs/m5_v2_selection_rule.md`) followed. The new selection fails the ATT&CK leaf coverage gate (74.8% against 80.8% for v1). No set is frozen.
+The owner read 30 v2 traces and found 6 clear failures. The gate allows 3. Round-2 filters and a new selection rule (`docs/m5_v2_selection_rule.md`) followed. The first version of the new selection failed the ATT&CK leaf coverage gate (74.8% against 80.8% for v1). D74 amends the rule: one filter becomes a selection preference. The amended selection passes the coverage gates. No set is frozen. The audit and a fresh read of 30 traces are next.
 
 Fallback test (D70):
 - Model: V4 Pro 0813 (`deepinfra/fp8`) with arm B's exact prompt and settings.
@@ -448,7 +448,7 @@ The numbers below are from that run, on the text of this commit.
 
 | Measure | Counted | At or under the limit | Share | Over the limit |
 |---|---|---|---|---|
-| Descriptive sentences, limit 25 words | 403 | 401 | 99.5% | 2 |
+| Descriptive sentences, limit 25 words | 406 | 404 | 99.5% | 2 |
 | Procedure steps, limit 20 words | 9 | 8 | 88.9% | 1 |
 
 Lines over the limit:
