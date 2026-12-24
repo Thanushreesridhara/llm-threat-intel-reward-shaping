@@ -155,7 +155,7 @@ def wrong_parents(think: str) -> list[str]:
 _UP = r"(?:more general|broader|more generic|parent|more abstract|general)"  # the named ID is above the other ID
 _DOWN = r"(?:more specific|narrower|child|more concrete|sub-?technique|subtype|variant)"  # the named ID is below the other ID
 _GAP = rf"(?:(?!{ANY_ID})[^.;?\n]){{0,80}}?"
-_REL_AFTER = re.compile(rf"(?<![A-Za-z0-9])({ANY_ID})(?![A-Za-z0-9]|\.\d){_GAP}\b(?:and|vs\.?|versus|or|than|,)\s+(?:the\s+|a\s+)?({_UP}|{_DOWN})\s+(?:(?:technique|weakness|class|CWE|ID|one|child|parent)\s+){{0,2}}\(?({ANY_ID})(?![A-Za-z0-9]|\.\d)(?!\s*\?)", re.I)
+_REL_AFTER = re.compile(rf"(?<![A-Za-z0-9])({ANY_ID})(?![A-Za-z0-9]|\.\d){_GAP}\b(?:and|vs\.?|versus|or|than|,)\s+(?:the\s+|a\s+|its\s+|their\s+)?({_UP}|{_DOWN})\s+(?:(?:technique|weakness|class|CWE|ID|one|child|parent)\s+){{0,2}}\(?({ANY_ID})(?![A-Za-z0-9]|\.\d)(?!\s*\?)", re.I)
 _REL_IS = re.compile(rf"(?<![A-Za-z0-9])({ANY_ID})(?![A-Za-z0-9]|\.\d)[^.;?\n(]{{0,60}}?\b(?:is|are)\s+(?:the\s+|a\s+)?({_UP}|{_DOWN})\s+(?:(?:technique|weakness|class|CWE|ID|one)\s+)?(?:than|of)\s+(?:the\s+)?(?:(?:technique|weakness|class|CWE)\s+)?\(?({ANY_ID})(?![A-Za-z0-9]|\.\d)(?!\s*\?)", re.I)
 
 

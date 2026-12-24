@@ -368,6 +368,8 @@ flowchart TD
 
 State on 2026-12-23: the arm B run is done and the trace set is frozen (D72). The V4 Pro fallback failed its test and does not run. The recovery test for broad labels is skipped, because "most specific" is in the student prompt. The 2,658 frozen traces cover 1,397 of 2,000 prompts.
 
+Update on 2026-12-24 (D73): the prompt wording changed. The student and teacher prompts now ask for the ID the text supports. A more specific child ID needs a stated defining detail. The v1 set stays frozen. A v2 run (`scripts/m5_v2.py`, 8 samples per prompt) is done. Its candidate set is not frozen yet. It waits for the owner's read of 30 traces. The new keep rules are in `scripts/m5_rules.py`. The judge-model screen did not meet its use rule. It is not used.
+
 Fallback test (D70):
 - Model: V4 Pro 0813 (`deepinfra/fp8`) with arm B's exact prompt and settings.
 - Prompts: the 78 pilot prompts on which arm B had no kept trace. Each prompt gets 4 samples (312 calls).
@@ -444,12 +446,12 @@ The numbers below are from that run, on the text of this commit.
 
 | Measure | Counted | At or under the limit | Share | Over the limit |
 |---|---|---|---|---|
-| Descriptive sentences, limit 25 words | 388 | 386 | 99.5% | 2 |
+| Descriptive sentences, limit 25 words | 398 | 396 | 99.5% | 2 |
 | Procedure steps, limit 20 words | 9 | 8 | 88.9% | 1 |
 
 Lines over the limit:
 - Line 39, 30 words: the question sentence in section 2 ("Does a reward that gives partial credit ...").
-- Line 396, 40 words: the audit checklist sentence in section 8 ("The checklist has six points: ...").
+- Line 398, 40 words: the audit checklist sentence in section 8 ("The checklist has six points: ...").
 - Line 293, 22 words, a procedure step: keep rule 6 in section 7.3.
 
 How the script counts:

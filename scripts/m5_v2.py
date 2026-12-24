@@ -129,7 +129,7 @@ def score(emit) -> int:
     s3 = [(r, j) for r, j in s2 if not j["meta"]]
     emit(f"  after the version meta-talk rule: {len(s3)}  (removes {len(s2) - len(s3)})  = kept under D72 rules")
     s4 = [(r, j) for r, j in s3 if not j["bad_id"]]
-    emit(f"  after D73 rule 'wrong ID name or wrong parent': {len(s4)}  (removes {len(s3) - len(s4)}: wrong name {sum(bool(j['wrong_name']) for _, j in s3)}, wrong parent {sum(bool(j['wrong_parent']) for _, j in s3)}, unknown ID {sum(bool(j['unknown_id']) for _, j in s3)})")
+    emit(f"  after D73 rule 'wrong ID name or wrong parent': {len(s4)}  (removes {len(s3) - len(s4)}: wrong name {sum(bool(j['wrong_name']) for _, j in s3)}, wrong parent (child-of/parent-of claims) {sum(bool(j['wrong_parent']) for _, j in s3)}, wrong broader/narrower claim {sum(bool(j['wrong_relation']) for _, j in s3)}, any of the three {sum(bool(j['bad_id']) for _, j in s3)}, unknown ID {sum(bool(j['unknown_id']) for _, j in s3)})")
     s5 = [(r, j) for r, j in s4 if not j["loop"]]
     emit(f"  after D73 rule 'repetitive loop': {len(s5)}  (removes {len(s4) - len(s5)}: repeated 4-grams over 25% {sum(j['loop_ratio'] for _, j in s4)}, a 6-word run 3 or more times {sum(j['loop_run'] for _, j in s4)})")
     s6 = [(r, j) for r, j in s5 if not j["selfcorr"]]
@@ -144,7 +144,7 @@ def score(emit) -> int:
     emit(f"kept calls {len(s5)} of {n} ({100 * len(s5) / n:.1f}%); NVD {sum(by[r['id']]['family'] == 'cwe' for r, _ in s5)}, ATT&CK {sum(by[r['id']]['family'] == 'attack' for r, _ in s5)}")
     emit("wrong-ID examples (ID claims only; no item text):")
     for _, j in [(r, j) for r, j in s3 if j["bad_id"]][:8]:
-        emit("   " + "; ".join((j["wrong_name"] + j["wrong_parent"] + [f"unknown {u}" for u in j["unknown_id"]])[:2]))
+        emit("   " + "; ".join((j["wrong_name"] + j["wrong_parent"] + j["wrong_relation"] + [f"unknown {u}" for u in j["unknown_id"]])[:2]))
     traces, per = choose(js)
     stats, pf = report(rows, js, traces, per, emit, "v2 selection (at most 2 per prompt)")
     # v1 re-scored with the D73 rules, and the merge
@@ -219,8 +219,9 @@ def audit() -> int:
 
 
 def freeze() -> int:
-    if (OUT / "gates.txt").read_text().strip() != "pass" or (OUT / "audit_result.txt").read_text().strip() != "pass":
-        print("gates or audit have not passed; nothing frozen")
+    need = ("gates.txt", "audit_result.txt", "owner_read_result.txt")  # the owner's read of 30 v2 traces: at most 3 clear failures
+    if any(not (OUT / n).exists() or (OUT / n).read_text().strip() != "pass" for n in need):
+        print("coverage gates, the 100-trace audit or the owner's 30-trace read have not passed; nothing frozen")
         return 1
     body = (OUT / "traces_candidate.jsonl").read_text()
     digest = hashlib.sha256(body.encode()).hexdigest()

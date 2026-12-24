@@ -131,7 +131,7 @@ def send(arm: str, rows: list[dict], path: Path, label: str, rpm: float = RPM, s
                 note_attempt(err is None and "choices" in resp)
             if err is None and "choices" in resp:
                 break
-            if err and err.get("status") in (429, 500, 502, 503, 504, -1) and attempt < 5:
+            if err and (err.get("status") or err.get("code")) in (429, 500, 502, 503, 504, -1) and attempt < 5:
                 time.sleep(min(300, 10 * 2**attempt))  # back-off: 10, 20, 40, 80, 160 s
                 continue
             with lock:
