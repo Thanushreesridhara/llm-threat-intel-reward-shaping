@@ -1,4 +1,4 @@
-# M7 plan: seed plan, prompts per step and wall-clock time (seeds and sweep approved 2026-12-24; nothing has run; v2 SFT set frozen, D75)
+# M7 plan: seed plan, prompts per step and wall-clock time (seeds and sweep approved 2026-12-24; nothing has run; no approved SFT set: v2 is a reference only, D75 correction)
 
 The owner approved the seed plan and the sweep design on 2026-12-24 (D73). Nothing here has run, and M7 has not started. Time figures come from [reports/week1_profile.md](week1_profile.md) (measured: 110.5 s per step at 8 prompts per step, 56.2 s at 4, G=6, completion cap 1,024). They scale linearly with prompts per step (13.8 s per prompt per step); values for 16 and 32 prompts per step are **extrapolated, not measured**. Real post-SFT completions are probably shorter, so these lean high. One GPU runs one job at a time (12.6 GB device peak of 16 GB), so all times add.
 
@@ -42,5 +42,5 @@ Other items (do not depend on prompts per step):
 ## 4. Status
 1. Seed plan: approved by the owner (D73). Extra seeds: only under the rule in section 1.
 2. Sweep: approved as above (B' only, 8 and 16, 32 only if 16 clearly helps).
-3. The SFT prompt decision is made (D73: the supported-ID wording). **The v2 trace set is frozen (D75, 2026-12-24):** 2,759 traces for 1,443 of 2,000 prompts, SHA-256 `b78e4402...` (`data/manifests/m5_sft_traces_v2.json`; the file stays local). The owner's read of 30 found 3 clear failures (gate: at most 3); the 100-trace audit passed all six criteria. v1 stays frozen and is not merged with v2. The A models are trained on v2 only. M6 waits for the owner's go. M7 does not start before M6 is accepted.
+3. The SFT prompt decision is made (D73: the supported-ID wording). **There is no approved SFT set yet. The v2 trace set must not be used for SFT (correction to D75, 2026-12-24): the owner's read had 4 clear failures, not 3, and the gate is at most 3.** It stays frozen as a reference only: 2,759 traces for 1,443 of 2,000 prompts, SHA-256 `b78e4402...` (`data/manifests/m5_sft_traces_v2.json`; the file stays local). The 100-trace audit passed all six criteria. v1 stays frozen and is not merged with v2. The A models are trained on the set that replaces v2, once it is frozen. M6 waits for the owner's go. M7 does not start before M6 is accepted.
 4. Known limit of the v2 set, to weigh before M6: wrong relation claims such as "a more specific child such as CWE-191" appear in about 9 of 100 audited traces (see D75).
