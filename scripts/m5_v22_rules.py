@@ -31,7 +31,7 @@ UPPER = r"(?:the\s+)?(?:(?:broader|parent|general|more general|technique|weaknes
 BE = r"(?:is|are|as|being|would be)\s+(?:(?:also|both|each|all|itself)\s+)?(?:(?:a|an|the|one)\s+)?"
 
 E1 = re.compile(rf"(?P<low>{LIST})\s*,?\s*(?:(?:which\s+)?{BE}|both\s+|(?:a|an|the)\s+)(?P<rel>{CHILD}\s+(?:of|under))\s+{UPPER}(?P<up>{LIST})", re.I)
-E1B = re.compile(rf"(?P<rel>{CHILD}){MARK}(?P<low>{LIST})\s+(?:of|under)\s+{UPPER}(?P<up>{I})", re.I)
+E1B = re.compile(rf"(?P<rel>{CHILD}){MARK}(?P<low>{I})\s+(?:of|under)\s+{UPPER}(?P<up>{I})", re.I)
 E2 = re.compile(rf"(?P<up>{LIST})\s*,?\s*(?:{BE}|(?:a|an|the)\s+)(?P<rel>(?:broader|more general|general|direct|common)?\s*parents?(?:\s+(?:technique|weakness|class|CWE))?\s+of)\s+(?:both\s+|the\s+)?(?P<low>{LIST})", re.I)
 E2B = re.compile(rf"(?P<up>{I})\s*{BE}(?P<rel>(?:broader|more general|more generic)(?:\s+\w+)?\s+than)\s+(?:the\s+)?(?P<low>{LIST})", re.I)
 E2C = re.compile(rf"(?P<low>{I})\s*{BE}(?P<rel>(?:more specific|narrower)(?:\s+\w+)?\s+than)\s+{UPPER}(?P<up>{I})", re.I)
@@ -72,20 +72,32 @@ def normalise(s: str):
     return "".join(out), ids, pos
 
 
-def _items(text: str, start: int, norm: str, rel_start: int = 0) -> list[int]:
+def _items(text: str, start: int, norm: str, rel_start: int = 0, first_only: bool = False) -> list[int]:
     """Indices of the IDs in a matched list, under the comma and new-clause rules of the rule file. The new-clause rule is
     only for a list after the relation phrase; a list before it is the subject of the verb."""
     toks = list(re.finditer(I, text))
     seps = [text[a.end() : b.start()] for a, b in zip(toks, toks[1:], strict=False)]
-    keep = [toks[0]]
+    keep, bare = [toks[0]], False
+    after = start > rel_start
+    if first_only:
+        return [int(toks[0].group(0)[1:-1])]
     closed = norm[start + len(text) :].lstrip().startswith(")")
     if seps and not closed and not any(re.search(r"\b(?:and|or)\b|/", x) for x in seps):
         return [int(toks[0].group(0)[1:-1])]
     for sep, t in zip(seps, toks[1:], strict=False):
-        if start > rel_start and re.search(r"\band\b", sep) and _CLAUSE.match(norm, start + t.end()):
+        if after and re.search(r"\band\b", sep) and _CLAUSE.match(norm, start + t.end()):
             break
+        if after and not bare and re.match(r"\s*,\s*(?:and|or)\b", sep):  # amendment 1: ", or Y" is a new candidate unless "X, Y, or Z"
+            break
+        bare = bare or not re.search(r"\b(?:and|or)\b|/", sep)
         keep.append(t)
     return [int(t.group(0)[1:-1]) for t in keep]
+
+
+def _first_only(m, norm: str) -> bool:
+    """Amendment 1: after a singular child word with no marker, only the first ID belongs to the claim."""
+    d = m.groupdict()
+    return "pl" in d and not d["pl"] and m.start("low") > m.end("rel") and not re.search(MARKER, norm[m.end("rel") : m.start("low")], re.I)
 
 
 def multi_id_claims(think: str, chosen: str) -> dict:
@@ -104,7 +116,7 @@ def multi_id_claims(think: str, chosen: str) -> dict:
             return bool(D76._NEG.search(s[max(0, a - 30) : a]))
 
         def explicit(form, m, plural_low=True, ids=ids, norm=norm, claims=claims, s=s):
-            lows = _items(m.group("low"), m.start("low"), norm, m.start("rel"))
+            lows = _items(m.group("low"), m.start("low"), norm, m.start("rel"), _first_only(m, norm))
             ups = _items(m.group("up"), m.start("up"), norm, m.start("rel"))
             if not plural_low:
                 lows = [int(re.findall(r"<(\d+)>", m.group("low"))[-1])]
@@ -144,7 +156,7 @@ def multi_id_claims(think: str, chosen: str) -> dict:
                 if negated(m):
                     n_skip += 1
                     continue
-                lows = _items(m.group("low"), m.start("low"), norm, m.start("rel"))
+                lows = _items(m.group("low"), m.start("low"), norm, m.start("rel"), _first_only(m, norm))
                 if form == "I2" and not m.group("pl"):
                     lows = [int(re.findall(r"<(\d+)>", m.group("low"))[-1])]
                 for lo in lows:

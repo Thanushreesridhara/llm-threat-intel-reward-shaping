@@ -38,6 +38,12 @@ CASES = [
     ("T1082 fits better than T1083, and a sub-technique (T1082 has none) is not needed.", "T1082", set()),
     ("The text supports the broader CWE-119 rather than CWE-125.", "CWE-119", set()),
     ("A child such as CWE-23 is possible, and CWE-79 is unrelated.", "CWE-22", {("CWE-23", None, False)}),
+    # amendment 1
+    ("Candidates are CWE-89 (SQL Injection) and its child CWE-564 (SQL Injection: Hibernate), or CWE-79 (XSS).", "CWE-89", {("CWE-564", "CWE-89", False)}),
+    ("Candidates are T1110 (Brute Force), with child T1110.001 (Password Guessing), and T1003 (OS Credential Dumping).", "T1110.001", {("T1110.001", None, False)}),
+    ("Candidates are T1110 and its children T1110.001 and T1110.002, or T1003.", "T1110", {("T1110.001", "T1110", False), ("T1110.002", "T1110", False)}),
+    ("Children such as CWE-23, CWE-36, or CWE-79 need more detail than CWE-22.", "CWE-22", {("CWE-23", None, False), ("CWE-36", None, False), ("CWE-79", None, True)}),
+    ("CWE-89 is chosen over a child such as CWE-79 or CWE-22.", "CWE-89", {("CWE-79", None, True), ("CWE-22", None, True)}),
 ]
 
 

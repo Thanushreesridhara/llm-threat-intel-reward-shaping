@@ -35,3 +35,9 @@ A sentence is **false** if any stated relation in it fails. A sentence in scope 
 
 ## Gates (unchanged)
 Prompts with a trace at least 1,397; ATT&CK leaf coverage at least 75.8%; CWE leaf coverage at least 79.3%. The candidate is not frozen until the owner has read a fresh 30.
+
+## Amendment 1 (2026-12-24, after 20 flagged sentences of the first version)
+First version (hash `8dacbc09...`): 371 of 7,996 kept calls flagged; **10 of 20 read were real false claims, 10 were not.** All 10 had one cause: the list after the child word took in the next, separate candidate ("CWE-89 and its child CWE-564, or CWE-943"; "T1204, with child T1204.002, and T1059"). Changes, for lists that come **after** the relation phrase:
+- After a **singular** child word with no marker (`such as`, `like`, `e.g.`, `including`, ...), only the first ID is taken.
+- In every other such list, `, and` or `, or` (comma plus conjunction) ends the list, unless an earlier item was joined by a bare comma ("X, Y, or Z" is one list).
+- `child word LIST of B` (E1) takes a single ID, not a list.
