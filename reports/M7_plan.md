@@ -1,4 +1,4 @@
-# M7 plan: seed plan, prompts per step and wall-clock time (seeds and sweep approved 2026-12-24; nothing has run)
+# M7 plan: seed plan, prompts per step and wall-clock time (seeds and sweep approved 2026-12-24; nothing has run; v2 SFT set frozen, D75)
 
 The owner approved the seed plan and the sweep design on 2026-12-24 (D73). Nothing here has run, and M7 has not started. Time figures come from [reports/week1_profile.md](week1_profile.md) (measured: 110.5 s per step at 8 prompts per step, 56.2 s at 4, G=6, completion cap 1,024). They scale linearly with prompts per step (13.8 s per prompt per step); values for 16 and 32 prompts per step are **extrapolated, not measured**. Real post-SFT completions are probably shorter, so these lean high. One GPU runs one job at a time (12.6 GB device peak of 16 GB), so all times add.
 
@@ -33,7 +33,7 @@ Profile baseline: 8 prompts per step (G=6). Larger values lower the gradient var
 | Extra seeds 7 and 2024 (6 runs, only under the rule above) | +92.4 h | +184.3 h | +368.6 h |
 
 Other items (do not depend on prompts per step):
-- Three SFT runs (A): about 0.3 h each, **assumed**. The frozen set is about 0.76 M tokens per epoch (264 tokens per example plus template), two epochs; the throughput of 1,500 to 3,000 tokens per second is a guess, to be measured at M6.
+- Three SFT runs (A): about 0.3 h each, **assumed**. The frozen v2 set (2,759 traces, 1,443 prompts) is about 0.79 M tokens per epoch (the v1 figure of 0.76 M for 2,658 traces, scaled by trace count; not re-measured), two epochs; the throughput of 1,500 to 3,000 tokens per second is a guess, to be measured at M6.
 - Dev evaluation: about 15 min per 250-item pass (estimate from B1: about 3.2 s per prompt for four generations at 4,096 tokens; trained models may be faster). Five checkpoint passes per run and one Dev-Accept pass at the end: about 1.5 h per run, 13.5 h for the 9 final runs.
 - Optional LR sensitivity (5e-6, 1e-5, 2e-5; one seed; B', B'', C; 100 steps each; Dev-Select only): 9 runs of 3.1 h, 27.6 h at 8 prompts per step. It needs a separate approval, as the brief says, and is not in the totals.
 
@@ -42,4 +42,5 @@ Other items (do not depend on prompts per step):
 ## 4. Status
 1. Seed plan: approved by the owner (D73). Extra seeds: only under the rule in section 1.
 2. Sweep: approved as above (B' only, 8 and 16, 32 only if 16 clearly helps).
-3. The SFT prompt decision is made (D73: the supported-ID wording). M6 waits for the v2 trace-set decision (the owner's read of 30 v2 traces), then for the owner's go. M7 does not start before M6 is accepted.
+3. The SFT prompt decision is made (D73: the supported-ID wording). **The v2 trace set is frozen (D75, 2026-12-24):** 2,759 traces for 1,443 of 2,000 prompts, SHA-256 `b78e4402...` (`data/manifests/m5_sft_traces_v2.json`; the file stays local). The owner's read of 30 found 3 clear failures (gate: at most 3); the 100-trace audit passed all six criteria. v1 stays frozen and is not merged with v2. The A models are trained on v2 only. M6 waits for the owner's go. M7 does not start before M6 is accepted.
+4. Known limit of the v2 set, to weigh before M6: wrong relation claims such as "a more specific child such as CWE-191" appear in about 9 of 100 audited traces (see D75).

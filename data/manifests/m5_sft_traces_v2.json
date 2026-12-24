@@ -1,0 +1,13 @@
+{
+ "file": "outputs/m5_v2/sft_traces_v2.jsonl (local, not committed)",
+ "sha256": "b78e44024e350b8f15f383c20ef1db457366e86e3b4192a990d9ac222b20a00c",
+ "traces": 2759,
+ "prompts_with_trace": 1443,
+ "teacher": "deepseek/deepseek-v4.1-flash-1214 via deepinfra/fp8, reasoning off (arm B settings)",
+ "prompt_version": "teacher-nonthink-v2-457198592705",
+ "samples_per_prompt": 8,
+ "rules": "D68 keep rules, D72 rules, D73 round 1 (wrong ID name/parent/relation, loop, self-correction, speculation, parent called most specific) and round 2 hard filters, D74 selection order (docs/m5_v2_selection_rule.md, sha256 84eb6772975e3d686d8dc6a71b025e8f255548ab6235f0384cb807ee054c9ad9)",
+ "max_traces_per_prompt": 2,
+ "owner_read": "30 traces, 3 clear failures (gate: at most 3); first out-of-sample read of the round-2 filters",
+ "audit": "100 traces, six criteria all >= 95 of 100"
+}
