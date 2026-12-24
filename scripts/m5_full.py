@@ -37,14 +37,19 @@ CHATTER = re.compile(r"instruction|the user|user asks|Kimi|only (the )?answer|ne
 FALLBACK_MIN_FORMAT, FALLBACK_MAX_CHATTER, FALLBACK_MAX_LENGTH, FALLBACK_MIN_COVER = 0.90, 0.10, 0.02, 0.10
 
 
-def _prompt_version() -> str:
-    from ctirl.data.prompts import ATTACK_TASK, CWE_TASK, FORMAT
+def _prompt_version(version: str = "v1") -> str:
+    from ctirl.data import prompts as pr
 
-    h = hashlib.sha256((P.TEACHER_SYSTEM_NONTHINK + CWE_TASK + ATTACK_TASK + FORMAT).encode()).hexdigest()[:12]
-    return f"teacher-nonthink-v1-{h}"  # the prompt sent in the arm B run (D70); any later teacher prompt gets a new label
+    if version == "v1":  # the prompt sent in the arm B run (D70); the label stays tied to the frozen v1 wording
+        h = hashlib.sha256((pr.V1["TEACHER_SYSTEM_NONTHINK"] + pr.V1["CWE_TASK"] + pr.V1["ATTACK_TASK"] + pr.FORMAT).encode()).hexdigest()[:12]
+    else:  # D73 wording
+        h = hashlib.sha256((pr.TEACHER_SYSTEM_NONTHINK + pr.CWE_TASK + pr.ATTACK_TASK + pr.FORMAT).encode()).hexdigest()[:12]
+    return f"teacher-nonthink-{version}-{h}"
 
 
-PROMPT_VERSION = _prompt_version()
+PROMPT_VERSION = _prompt_version("v1")
+PROMPT_VERSION_V2 = _prompt_version("v2")
+WORKERS = 6
 
 
 def all_rows() -> list[dict]:
@@ -151,7 +156,7 @@ def send(arm: str, rows: list[dict], path: Path, label: str, rpm: float = RPM, s
             if state["n"] % 200 == 0:
                 print(f"{label}: {state['n']} of {len(todo)} sent; billed ${state['spent']:.4f}", flush=True)
 
-    with ThreadPoolExecutor(6) as pool:
+    with ThreadPoolExecutor(WORKERS) as pool:
         list(pool.map(one, todo))
     print(f"{label}: finished {state['n']} calls; billed ${state['spent']:.4f}")
     if state["stop"]:

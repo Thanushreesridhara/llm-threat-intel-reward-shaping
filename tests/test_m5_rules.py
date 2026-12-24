@@ -1,0 +1,42 @@
+import sys
+
+# ruff: noqa: E501
+from pathlib import Path
+
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+m5_rules = pytest.importorskip("m5_rules")
+
+
+@pytest.fixture(scope="module")
+def onto():
+    try:
+        return m5_rules.ontology()
+    except Exception as e:  # raw data not present on this machine
+        pytest.skip(f"pinned ontology not available: {e}")
+
+
+def test_right_names_and_parents_pass(onto):
+    t = "T1059.001 (PowerShell) is a sub-technique of T1059 (Command and Scripting Interpreter). CWE-79 (Cross-site Scripting) fits."
+    f = m5_rules.judge_think(t)
+    assert not f["bad_id"], f
+
+
+def test_wrong_name_is_flagged(onto):
+    assert m5_rules.wrong_names("T1095 (Non-Standard Port) is the fit.")
+    assert not m5_rules.wrong_names("T1095 (Non-Application Layer Protocol) is the fit.")
+
+
+def test_wrong_parent_is_flagged_and_questions_are_not(onto):
+    assert m5_rules.wrong_parents("T1095 is a sub-technique of T1071.")
+    assert not m5_rules.wrong_parents("T1020 is a sub-technique of T1041? No, it is its own technique.")
+
+
+def test_unknown_id_is_flagged(onto):
+    assert m5_rules.unknown_ids("CWE-99999 applies.") == ["CWE-99999"]
+
+
+def test_loops():
+    assert m5_rules.loop_flags(" ".join(["the same sentence again and again"] * 6))["run3"]
+    assert not any(m5_rules.loop_flags("A short and varied explanation of one flaw in an input parser that skips a check.").values())

@@ -21,6 +21,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import m5_full as M  # noqa: E402
 import m5_pilot as P  # noqa: E402
 
+P.PROMPT_SET = "v1"  # the v1 traces were written and scored under the v1 wording (D73)
 FROZEN = M.OUT / "sft_traces_v1.jsonl"
 MANIFEST = M.ROOT / "data/manifests/m5_sft_traces.json"
 OLD_TA = re.compile(r"\bTA\d{4}\b")

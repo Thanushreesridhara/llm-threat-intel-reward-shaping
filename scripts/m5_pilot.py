@@ -261,18 +261,22 @@ def _words(text: str) -> list[str]:
 _instr_cache: dict[tuple, set] = {}
 
 
+PROMPT_SET = "v2"  # which teacher wording the instruction-copy rule checks against; the v1 re-score (m5_freeze.py) sets "v1" (D73)
+
+
 def instruction_ngrams(mode: str, n: int = COPY_WORDS) -> set:
     """All n-word runs in the teacher instructions for this mode: the system prompt plus the task and format wording (no item text)."""
-    from ctirl.data.prompts import ATTACK_TASK, CWE_TASK, EXAMPLES, FORMAT
+    from ctirl.data import prompts as pr
 
-    if (mode, n) not in _instr_cache:
-        system = TEACHER_SYSTEM_NATIVE if mode == "native" else TEACHER_SYSTEM_NONTHINK
+    if (mode, n, PROMPT_SET) not in _instr_cache:
+        src = pr.V1 if PROMPT_SET == "v1" else {"CWE_TASK": pr.CWE_TASK, "ATTACK_TASK": pr.ATTACK_TASK, "TEACHER_SYSTEM_NONTHINK": pr.TEACHER_SYSTEM_NONTHINK, "TEACHER_SYSTEM_NATIVE": pr.TEACHER_SYSTEM_NATIVE}
+        system = src["TEACHER_SYSTEM_NATIVE"] if mode == "native" else src["TEACHER_SYSTEM_NONTHINK"]
         grams = set()
-        for part in (system, CWE_TASK.replace("{text}", ""), ATTACK_TASK.replace("{text}", ""), FORMAT.format(example=EXAMPLES["cwe"])):
+        for part in (system, src["CWE_TASK"].replace("{text}", ""), src["ATTACK_TASK"].replace("{text}", ""), pr.FORMAT.format(example=pr.EXAMPLES["cwe"])):
             w = _words(part)
             grams |= {tuple(w[i : i + n]) for i in range(len(w) - n + 1)}
-        _instr_cache[(mode, n)] = grams
-    return _instr_cache[(mode, n)]
+        _instr_cache[(mode, n, PROMPT_SET)] = grams
+    return _instr_cache[(mode, n, PROMPT_SET)]
 
 
 def copies_instruction(think: str, mode: str, n: int = COPY_WORDS) -> bool:

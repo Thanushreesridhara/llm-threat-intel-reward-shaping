@@ -1,0 +1,248 @@
+"""M5 v2 teacher run (D73): arm B settings, D73 prompt wording, 8 samples on all 2,000 SFT-pool prompts. Resumable; local outputs only.
+
+  m5_v2.py --go [--rpm 100 --pause-usd 3]  send the calls (OpenRouter, DeepSeek V4.1 Flash 1214 non-thinking, DeepInfra fp8 pinned, same settings as arm B)
+  m5_v2.py --score                         apply all keep rules, print per-rule removals and the coverage tables, test the selection gates
+  m5_v2.py --audit                         write the 100-trace audit set (outputs/m5_v2/audit100.txt)
+  m5_v2.py --freeze                        freeze the v2 set (read-only, hash in a manifest) only if the gates pass and audit_result.txt says pass
+
+Keep rules: D68 (format, valid ID, exact gold, think at most 800 Qwen tokens, finish not length, no post-version leakage), D72 (TA ID
+pattern, 6-word instruction copy, version meta-talk) and D73 (wrong ID name or wrong parent against the pinned ontology, repetitive loops).
+Only SFT-pool prompts are sent, no gold label, key from the environment (never printed). Nothing here is committed except counts.
+"""
+
+# ruff: noqa: E501
+import argparse
+import collections
+import hashlib
+import json
+import os
+import re
+import sys
+from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import m5_freeze as F  # noqa: E402  (sets the v1 prompt set for the v1 re-score; reset below)
+import m5_full as M  # noqa: E402
+import m5_pilot as P  # noqa: E402
+import m5_rules as R  # noqa: E402
+
+P.PROMPT_SET = "v2"
+ROOT = M.ROOT
+OUT = ROOT / "outputs/m5_v2"
+M.OUT, M.SAMPLES, M.SEED_OFF, M.WORKERS = OUT, 8, 200, 12
+FROZEN = OUT / "sft_traces_v2.jsonl"
+MANIFEST = ROOT / "data/manifests/m5_sft_traces_v2.json"
+V1_PROMPTS_WITH_TRACE, V1_LEAF = 1397, {"attack": (724, 896), "cwe": (209, 248)}  # frozen v1 figures (D72)
+MAX_LEAF_DROP_POINTS = 5.0
+ARM = "B"
+
+
+def think_of(trace: str) -> str:
+    m = re.search(r"<think>(.*?)</think>", trace, re.DOTALL)
+    return m.group(1).strip() if m else ""
+
+
+def rescore(path: Path, rows_by_id: dict):
+    """Every call with the D68 + D72 flags from m5_pilot.judge plus the D73 flags."""
+    js = M.judged(ARM, path, rows_by_id)
+    for _, j in js:
+        j.update(R.judge_think(think_of(j["trace"])))
+        j["kept_d72"] = j["kept"]
+        j["kept"] = j["kept_d72"] and not j["bad_id"] and not j["loop"]
+    return js
+
+
+def choose(js, keep_max: int = M.KEEP_MAX, version: str = M.PROMPT_VERSION_V2, source: str = "v2"):
+    per, traces = collections.defaultdict(list), []
+    for r, j in sorted(js, key=lambda x: (x[0]["id"], x[0]["sample"])):
+        if j["kept"] and len(per[r["id"]]) < keep_max and j["trace"] not in {t["trace"] for t in per[r["id"]]}:
+            t = {"id": r["id"], "sample": r["sample"], "teacher": ARM, "model": r["model_returned"], "trace": j["trace"], "think_tokens": j["think_tokens"],
+                 "chatter": j["chatter"], "prompt_version": version, "source": source}
+            per[r["id"]].append(t)
+            traces.append(t)
+    return traces, per
+
+
+def coverage(rows, per, pf):
+    stats = collections.defaultdict(lambda: [0, 0, 0])
+    for r in rows:
+        keys = [f"label {r['gold']}", "parent-level gold" if pf[r["gold"]] else "leaf gold", f"family {r['family']}", f"{r['family']} {'parent-level' if pf[r['gold']] else 'leaf'}"] + (
+            [f"tactic {t}" for t in r["tactics"]] if r["family"] == "attack" else [f"CWE branch {b}" for b in r["roots"]])
+        for k in keys:
+            stats[k][0] += 1
+            stats[k][1] += r["id"] in per
+            stats[k][2] += len(per.get(r["id"], []))
+    return stats
+
+
+def report(rows, js, traces, per, emit, title: str):
+    pf = F.parent_flags(rows)
+    stats = coverage(rows, per, pf)
+    emit(f"\n{title}: {len(traces)} traces for {len(per)} of {len(rows)} prompts; without a trace {len(rows) - len(per)}")
+    for pre, name in (("family ", "family"), ("tactic ", "tactic"), ("CWE branch ", "CWE branch")):
+        emit(f"by {name} (prompts with a trace / prompts; traces):")
+        for k, (x, y, z) in sorted(stats.items()):
+            if k.startswith(pre):
+                emit(f"  {k[len(pre):]}: {y}/{x} ({100 * y / x:.0f}%), {z} traces")
+    emit("by label type:")
+    for k in ("attack leaf", "attack parent-level", "cwe leaf", "cwe parent-level"):
+        x, y, z = stats[k]
+        emit(f"  {k}: {y}/{x} ({100 * y / x:.1f}%), {z} traces")
+    emit("named broad labels (prompts with a trace / prompts; traces):")
+    for lab in ("CWE-119", "CWE-77", "CWE-74", "CWE-668", "CWE-284", "CWE-20", "CWE-200", "CWE-79", "CWE-89", "CWE-787", "T1003", "T1059", "T1071"):
+        v = stats.get(f"label {lab}")
+        emit(f"  {lab}: {v[1]}/{v[0]}, {v[2]} traces" if v else f"  {lab}: not in the SFT pool")
+    labs = {k: v for k, v in stats.items() if k.startswith("label ")}
+    emit(f"labels in the pool {len(labs)}; with a trace {sum(v[1] > 0 for v in labs.values())}; with at least 5 prompts {sum(v[0] >= 5 for v in labs.values())}, fully covered {sum(v[0] >= 5 and v[1] == v[0] for v in labs.values())}, under 50% {sum(v[0] >= 5 and v[1] / v[0] < 0.5 for v in labs.values())}")
+    return stats, pf
+
+
+def score(emit) -> int:
+    rows = M.all_rows()
+    by = {r["id"]: r for r in rows}
+    path = OUT / "arm_B.jsonl"
+    js = rescore(path, by)
+    n = len(js)
+    cost = sum(r["cost"] for r, _ in js)
+    emit(f"v2 run: {n} calls (prompt version {M.PROMPT_VERSION_V2}); billed ${cost:.4f}; format valid {100 * sum(j['format'] for _, j in js) / n:.1f}%; "
+         f"leakage {sum(bool(j['leak']) for _, j in js)} calls ({100 * sum(bool(j['leak']) for _, j in js) / n:.2f}%); exact gold with valid format {100 * sum(j['format'] and j['exact'] for _, j in js) / n:.1f}%")
+    emit(f"chatter flag (crude regex, not a rule) on {sum(j['chatter'] for _, j in js)} calls")
+    pool = [(r, j) for r, j in js if j["format"] and j["valid_id"] and j["exact"] and j["short"] and not j["length_finish"]]
+    emit(f"\nrule effects, in order. calls passing D68 format/ID/exact/length: {len(pool)}")
+    s1 = [(r, j) for r, j in pool if not j["leak"]]
+    emit(f"  after leakage (TA-ID pattern fixed): {len(s1)}  (removes {len(pool) - len(s1)})")
+    s2 = [(r, j) for r, j in s1 if not j["copy"]]
+    emit(f"  after the 6-word instruction-copy rule: {len(s2)}  (removes {len(s1) - len(s2)})")
+    s3 = [(r, j) for r, j in s2 if not j["meta"]]
+    emit(f"  after the version meta-talk rule: {len(s3)}  (removes {len(s2) - len(s3)})  = kept under D72 rules")
+    s4 = [(r, j) for r, j in s3 if not j["bad_id"]]
+    emit(f"  after D73 rule 'wrong ID name or wrong parent': {len(s4)}  (removes {len(s3) - len(s4)}: wrong name {sum(bool(j['wrong_name']) for _, j in s3)}, wrong parent {sum(bool(j['wrong_parent']) for _, j in s3)}, unknown ID {sum(bool(j['unknown_id']) for _, j in s3)})")
+    s5 = [(r, j) for r, j in s4 if not j["loop"]]
+    emit(f"  after D73 rule 'repetitive loop': {len(s5)}  (removes {len(s4) - len(s5)}: repeated 4-grams over 25% {sum(j['loop_ratio'] for _, j in s4)}, a 6-word run 3 or more times {sum(j['loop_run'] for _, j in s4)})")
+    emit(f"  loop rule alone on calls kept under D72: {sum(j['loop'] for _, j in s3)}; both D73 rules together on those: {sum(j['bad_id'] or j['loop'] for _, j in s3)}")
+    emit(f"kept calls {len(s5)} of {n} ({100 * len(s5) / n:.1f}%); NVD {sum(by[r['id']]['family'] == 'cwe' for r, _ in s5)}, ATT&CK {sum(by[r['id']]['family'] == 'attack' for r, _ in s5)}")
+    emit("wrong-ID examples (ID claims only; no item text):")
+    for _, j in [(r, j) for r, j in s3 if j["bad_id"]][:8]:
+        emit("   " + "; ".join((j["wrong_name"] + j["wrong_parent"] + [f"unknown {u}" for u in j["unknown_id"]])[:2]))
+    traces, per = choose(js)
+    stats, pf = report(rows, js, traces, per, emit, "v2 selection (at most 2 per prompt)")
+    # v1 re-scored with the D73 rules, and the merge
+    v1 = [json.loads(line) for line in F.FROZEN.read_text().splitlines()]
+    v1_bad = [t for t in v1 if (lambda f: f["bad_id"] or f["loop"])(R.judge_think(think_of(t["trace"])))]
+    emit(f"\nv1 frozen traces that the D73 rules would remove: {len(v1_bad)} of {len(v1)} (kept in the frozen file; used here only for the merge comparison)")
+    v1_ok = [t for t in v1 if t not in v1_bad]
+    merged, mper = [], collections.defaultdict(list)
+    for t in v2_first(traces) + [dict(t, source="v1") for t in v1_ok]:
+        if len(mper[t["id"]]) < 2 and t["trace"] not in {x["trace"] for x in mper[t["id"]]}:
+            mper[t["id"]].append(t)
+            merged.append(t)
+    mstats, _ = report(rows, js, merged, mper, lambda *a: None, "")
+    emit(f"merge proposal (v2 traces first, then v1 traces that pass the D73 rules; at most 2 per prompt): {len(merged)} traces for {len(mper)} prompts; "
+         f"v2 {sum(t['source'] == 'v2' for t in merged)} / v1 {sum(t['source'] == 'v1' for t in merged)}; " + ", ".join(
+             f"{k} {mstats[k][1]}/{mstats[k][0]} ({100 * mstats[k][1] / mstats[k][0]:.1f}%)" for k in ("attack leaf", "attack parent-level", "cwe leaf", "cwe parent-level")))
+    # gates
+    emit("\nselection gates (D73):")
+    g1 = len(per) >= V1_PROMPTS_WITH_TRACE
+    emit(f"  prompts with a trace {len(per)} >= {V1_PROMPTS_WITH_TRACE}: {'PASS' if g1 else 'FAIL'}")
+    gates = [g1]
+    for fam, label in (("attack", "ATT&CK"), ("cwe", "CWE")):
+        a, b = V1_LEAF[fam]
+        x, y, _ = stats[f"{fam} leaf"]
+        drop = 100 * a / b - 100 * y / x
+        g = drop <= MAX_LEAF_DROP_POINTS
+        gates.append(g)
+        emit(f"  {label} leaf coverage {100 * y / x:.1f}% vs v1 {100 * a / b:.1f}%: change {-drop:+.1f} points (allowed drop {MAX_LEAF_DROP_POINTS:.0f}): {'PASS' if g else 'FAIL'}")
+    emit("  audit criteria (each >= 95 of 100): decided after the hand audit (outputs/m5_v2/audit_result.txt)")
+    emit("coverage gates " + ("ALL PASS" if all(gates) else "NOT ALL PASS"))
+    (OUT / "gates.txt").write_text("pass\n" if all(gates) else "fail\n")
+    (OUT / "traces_candidate.jsonl").write_text("".join(json.dumps(t, sort_keys=True) + "\n" for t in traces))
+    (OUT / "traces_merge_candidate.jsonl").write_text("".join(json.dumps(t, sort_keys=True) + "\n" for t in merged))
+    return 0
+
+
+def v2_first(traces):
+    return [dict(t, source="v2") for t in traces]
+
+
+def audit() -> int:
+    import random
+
+    rows = M.all_rows()
+    by = {r["id"]: r for r in rows}
+    pf = F.parent_flags(rows)
+    traces = [json.loads(line) for line in (OUT / "traces_candidate.jsonl").read_text().splitlines()]
+    v1_prompts = {json.loads(line)["id"] for line in F.FROZEN.read_text().splitlines()}
+    label_prompts = collections.Counter(r["gold"] for r in rows)
+    rng, chosen, seen = random.Random(42), [], set()
+
+    def take(label, cands, n):
+        cands = [t for t in cands if (t["id"], t["sample"]) not in seen]
+        rng.shuffle(cands)
+        for t in cands[:n]:
+            seen.add((t["id"], t["sample"]))
+            chosen.append((label, t))
+
+    take("recovered", [t for t in traces if t["id"] not in v1_prompts], 34)
+    take("rare-label", [t for t in traces if label_prompts[by[t["id"]]["gold"]] <= 5], 33)
+    take("parent-level", [t for t in traces if pf[by[t["id"]]["gold"]]], 33)
+    take("random", traces, 100 - len(chosen))
+    rng.shuffle(chosen)
+    lines = []
+    for k, (label, t) in enumerate(chosen, 1):
+        r = by[t["id"]]
+        lines.append(f"=== [{k}] {t['id']} stratum {label} family {r['family']} gold {r['gold']} parent-level {pf[r['gold']]} think_tokens {t['think_tokens']}\nTEXT: {r['text'][:700]}\n{t['trace']}\n")
+    (OUT / "audit100.txt").write_text("\n".join(lines))
+    print("strata", dict(collections.Counter(s for s, _ in chosen)), "families", dict(collections.Counter(by[t["id"]]["family"] for _, t in chosen)),
+          "distinct prompts", len({t["id"] for _, t in chosen}), "recovered available", sum(t["id"] not in v1_prompts for t in traces))
+    return 0
+
+
+def freeze() -> int:
+    if (OUT / "gates.txt").read_text().strip() != "pass" or (OUT / "audit_result.txt").read_text().strip() != "pass":
+        print("gates or audit have not passed; nothing frozen")
+        return 1
+    body = (OUT / "traces_candidate.jsonl").read_text()
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    if FROZEN.exists():
+        same = hashlib.sha256(FROZEN.read_bytes()).hexdigest() == digest
+        print("frozen file exists;", "identical" if same else "DIFFERENT, not overwritten")
+        return 0 if same else 1
+    FROZEN.write_text(body)
+    os.chmod(FROZEN, 0o444)
+    traces = [json.loads(line) for line in body.splitlines()]
+    rec = {"file": "outputs/m5_v2/sft_traces_v2.jsonl (local, not committed)", "sha256": digest, "traces": len(traces), "prompts_with_trace": len({t["id"] for t in traces}),
+           "teacher": "deepseek/deepseek-v4.1-flash-1214 via deepinfra/fp8, reasoning off (arm B settings)", "prompt_version": M.PROMPT_VERSION_V2, "samples_per_prompt": 8,
+           "rules": "D68 keep rules, D72 rules, D73 wrong-ID-name/parent and loop rules", "max_traces_per_prompt": M.KEEP_MAX}
+    MANIFEST.write_text(json.dumps(rec, indent=1) + "\n")
+    os.chmod(MANIFEST, 0o444)
+    print("FROZEN", len(traces), "traces, sha256", digest)
+    return 0
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(description=__doc__)
+    for f in ("go", "score", "audit", "freeze"):
+        ap.add_argument(f"--{f}", action="store_true")
+    ap.add_argument("--rpm", type=float, default=100.0)
+    ap.add_argument("--pause-usd", type=float, default=3.0)
+    a = ap.parse_args()
+    OUT.mkdir(parents=True, exist_ok=True)
+    if a.go:
+        (OUT / "PAUSED.txt").unlink(missing_ok=True)
+        return M.send(ARM, M.all_rows(), OUT / "arm_B.jsonl", "v2 arm B x8", rpm=a.rpm, stop_usd=a.pause_usd, watch=True)
+    if a.score:
+        out = []
+        code = score(lambda *x: out.append(" ".join(str(i) for i in x)))
+        (OUT / "score_report.txt").write_text("\n".join(out) + "\n")
+        print("\n".join(out))
+        return code
+    if a.audit:
+        return audit()
+    if a.freeze:
+        return freeze()
+    ap.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
