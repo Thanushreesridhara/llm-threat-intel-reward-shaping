@@ -209,6 +209,43 @@ def apply() -> int:
     return 0
 
 
+def export30(seed: int) -> int:
+    """30 traces (17 ATT&CK, 13 NVD) from the v2.1 candidate; no IDs or metadata in the text file; separate key. Only if the gates passed and the rule and code are committed."""
+    import collections
+    import json
+    import subprocess
+
+    if (OUT / "gates_v21.txt").read_text().strip() != "pass":
+        print("the v2.1 coverage gates did not pass; nothing exported")
+        return 1
+    dirty = subprocess.run(["git", "status", "--porcelain", "docs/m5_v21_rule.md", "scripts/m5_v21.py", "scripts/m5_rules.py", "scripts/m5_v2.py"], cwd=V.ROOT, capture_output=True, text=True).stdout
+    if dirty.strip():
+        print("the rule or its code is not committed; nothing exported:\n" + dirty)
+        return 1
+    rows = {r["id"]: r for r in M.all_rows()}
+    traces = [json.loads(line) for line in (OUT / "traces_candidate_v21.jsonl").read_text().splitlines()]
+    spent = set()
+    for f, col in ((V.ROOT / "outputs/m5_full/independent_read_30_key.tsv", 2), (OUT / "independent_read_30_v2_key.tsv", 1), (OUT / "independent_read_30_v3_key.tsv", 1)):
+        spent |= {line.split("\t")[col] for line in f.read_text().splitlines()[1:]}
+    for f in (V.ROOT / "outputs/m5_full/audit100.txt", OUT / "audit100_drawn.txt", OUT / "audit100.txt"):
+        spent |= {m.group(1) for m in re.finditer(r"^=== \[\d+\] (\S+) stratum", f.read_text(), re.M)}
+    rng = random.Random(seed)
+    pick = []
+    for fam, k in (("attack", 17), ("cwe", 13)):
+        pool = [t for t in traces if rows[t["id"]]["family"] == fam and t["id"] not in spent]
+        rng.shuffle(pool)
+        pick += pool[:k]
+    rng.shuffle(pick)
+    blocks, key = [], []
+    for n, t in enumerate(pick, 1):
+        blocks.append(f"[{n}]\nDescription:\n{rows[t['id']]['text'].strip()}\n\nResponse:\n{t['trace']}\n")
+        key.append(f"{n}\t{t['id']}\t{t['sample']}")
+    (OUT / "independent_read_30_v4.txt").write_text("\n----------------------------------------\n".join(blocks))
+    (OUT / "independent_read_30_v4_key.tsv").write_text("number\tid\tsample\n" + "\n".join(key) + "\n")
+    print(f"exported {len(pick)} traces, seed {seed}; families {dict(collections.Counter(rows[t['id']]['family'] for t in pick))}; prompts overlapping spent files: {sum(t['id'] in spent for t in pick)}; spent prompts {len(spent)}; pool sizes after exclusion: ATT&CK {sum(rows[t['id']]['family'] == 'attack' and t['id'] not in spent for t in traces)}, NVD {sum(rows[t['id']]['family'] == 'cwe' and t['id'] not in spent for t in traces)}")
+    return 0
+
+
 if __name__ == "__main__":
     ap = argparse.ArgumentParser(description=__doc__)
     ap.add_argument("--review", type=int)
@@ -219,3 +256,5 @@ if __name__ == "__main__":
         sys.exit(review(a.review))
     if a.apply:
         sys.exit(apply())
+    if a.export30:
+        sys.exit(export30(20261226))
