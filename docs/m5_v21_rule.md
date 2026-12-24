@@ -24,3 +24,10 @@ Before applying the rule, 20 flagged sentences are read by hand. If the rule fla
 
 ## Gates (unchanged, D73)
 Prompts with a trace at least 1,397; ATT&CK leaf coverage at least 75.8%; CWE leaf at least 79.3%. A failed gate is reported and no rule is loosened. v2.1 is not frozen until the owner has read a fresh 30 (at most 3 clear failures) and the audit passes.
+
+## Amendment A1 (2026-12-24, after the review of 20 flagged sentences)
+The first version of this rule (the text above, hash `eca67e2d...`) flagged 1,156 kept calls. I read 20 flagged sentences: **0 of 20 were false claims.** 16 were UP claims ("so choose the broader CWE-502", "the broader technique T1105"): the trace calls its own answer broader, relative to children it does not name, and a single-ID check cannot test that (the leaf cases are the D74 boilerplate preference). One more ("the broader T1003 is also plausible") was correct. 2 were DOWN claims read in the wrong direction ("a T1071 sub-technique" and "the Web Protocols sub-technique" mean a sub-technique of the named ID, not the named ID being one). Narrowed as follows; this section replaces the earlier text wherever they differ:
+- **UP claims are dropped.** No broader or parent claim is checked or rejected by this rule.
+- **DOWN claims are checked only when the ID comes after the phrase** (`more specific child such as X`, `children like X`, `narrower child X`, `sub-technique T1234.001`), with the same "attached" wording as above. The "ID, then phrase" form (`X is a child`, `the X sub-technique`) is dropped.
+- Everything else is unchanged: one ID or name per sentence, the same negation skip, the same anchors, DOWN false if the ID is under no anchor, no anchor means pass.
+The narrowed rule is reviewed again (a fresh 20 flagged sentences) before it is applied.
