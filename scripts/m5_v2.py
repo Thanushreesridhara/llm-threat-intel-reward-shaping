@@ -45,11 +45,24 @@ def think_of(trace: str) -> str:
 def rescore(path: Path, rows_by_id: dict):
     """Every call with the D68 + D72 flags from m5_pilot.judge plus the D73 flags."""
     js = M.judged(ARM, path, rows_by_id)
-    for _, j in js:
+    for r, j in js:
         j.update(R.judge_think(think_of(j["trace"])))
         j["kept_d72"] = j["kept"]
-        j["kept"] = j["kept_d72"] and not j["bad_id"] and not j["loop"]
+        j["fresh"] = not (j["selfcorr"] or j["speculation"] or j["parent_specific"])  # D73 rules (b), (c), (d)
+        j["kept"] = j["kept_d72"] and not j["bad_id"] and not j["loop"] and j["fresh"] and judge_ok(r["id"], r["sample"])
     return js
+
+
+_JUDGE: dict | None = None
+
+
+def judge_ok(i: str, sample: int) -> bool:
+    """The judge-model screen (m5_judge.py), once it has been approved and run: a trace the judge fails is out. No file: no screen."""
+    global _JUDGE
+    f = OUT / "judge_v2.jsonl"
+    if _JUDGE is None:
+        _JUDGE = {(d["id"], d["sample"]): d["verdict"] for d in map(json.loads, f.read_text().splitlines())} if f.exists() else {}
+    return _JUDGE.get((i, sample), "pass") != "fail"
 
 
 def choose(js, keep_max: int = M.KEEP_MAX, version: str = M.PROMPT_VERSION_V2, source: str = "v2"):
@@ -119,6 +132,14 @@ def score(emit) -> int:
     emit(f"  after D73 rule 'wrong ID name or wrong parent': {len(s4)}  (removes {len(s3) - len(s4)}: wrong name {sum(bool(j['wrong_name']) for _, j in s3)}, wrong parent {sum(bool(j['wrong_parent']) for _, j in s3)}, unknown ID {sum(bool(j['unknown_id']) for _, j in s3)})")
     s5 = [(r, j) for r, j in s4 if not j["loop"]]
     emit(f"  after D73 rule 'repetitive loop': {len(s5)}  (removes {len(s4) - len(s5)}: repeated 4-grams over 25% {sum(j['loop_ratio'] for _, j in s4)}, a 6-word run 3 or more times {sum(j['loop_run'] for _, j in s4)})")
+    s6 = [(r, j) for r, j in s5 if not j["selfcorr"]]
+    emit(f"  after D73 rule 'self-correction marker': {len(s6)}  (removes {len(s5) - len(s6)})")
+    s7 = [(r, j) for r, j in s6 if not j["speculation"]]
+    emit(f"  after D73 rule 'speculation about older or current versions': {len(s7)}  (removes {len(s6) - len(s7)})")
+    s8 = [(r, j) for r, j in s7 if not j["parent_specific"]]
+    emit(f"  after D73 rule 'a parent ID called the most specific': {len(s8)}  (removes {len(s7) - len(s8)})")
+    s5 = s8
+    emit(f"  (the relation-claim check is part of the wrong-ID rule above: {sum(bool(j['wrong_relation']) for _, j in s3)} calls)")
     emit(f"  loop rule alone on calls kept under D72: {sum(j['loop'] for _, j in s3)}; both D73 rules together on those: {sum(j['bad_id'] or j['loop'] for _, j in s3)}")
     emit(f"kept calls {len(s5)} of {n} ({100 * len(s5) / n:.1f}%); NVD {sum(by[r['id']]['family'] == 'cwe' for r, _ in s5)}, ATT&CK {sum(by[r['id']]['family'] == 'attack' for r, _ in s5)}")
     emit("wrong-ID examples (ID claims only; no item text):")

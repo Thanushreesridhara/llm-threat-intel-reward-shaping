@@ -6,7 +6,9 @@ graphs the rewards use. The checks are deliberately narrow: they judge only expl
   parent claim  "ID is a sub-technique / child / variant of ID2" and "ID2 is the parent of ID"
 A name claim is wrong when fewer than half of its content words occur in the real name (an all-capital acronym cannot be checked and
 passes). A parent claim is wrong when ID2 is not an ancestor of ID in the pinned graph. An ID absent from the pinned ontology is wrong.
-Loops: the reward's own repetition test (more than 25% repeated 4-grams, brevity.py) or any 6-word run that occurs 4 or more times (3 repeats of a long ID name are normal and are not a loop).
+Relations: every "more general / broader / parent / more specific / child" claim between two IDs is checked in the pinned graph, in both directions.
+Self-correction ("- no", "? No", "Actually", "Let me", "Wait", ...), speculation about older or current versions, and a parent ID called "the most
+specific" are rejected outright. Loops: the reward's own repetition test (more than 25% repeated 4-grams, brevity.py) or any 6-word run that occurs 4 or more times (3 repeats of a long ID name are normal and are not a loop).
 """
 
 # ruff: noqa: E501
@@ -150,6 +152,70 @@ def wrong_parents(think: str) -> list[str]:
     return out
 
 
+_UP = r"(?:more general|broader|more generic|parent|more abstract|general)"  # the named ID is above the other ID
+_DOWN = r"(?:more specific|narrower|child|more concrete|sub-?technique|subtype|variant)"  # the named ID is below the other ID
+_GAP = rf"(?:(?!{ANY_ID})[^.;?\n]){{0,80}}?"
+_REL_AFTER = re.compile(rf"(?<![A-Za-z0-9])({ANY_ID})(?![A-Za-z0-9]|\.\d){_GAP}\b(?:and|vs\.?|versus|or|than|,)\s+(?:the\s+|a\s+)?({_UP}|{_DOWN})\s+(?:(?:technique|weakness|class|CWE|ID|one|child|parent)\s+){{0,2}}\(?({ANY_ID})(?![A-Za-z0-9]|\.\d)(?!\s*\?)", re.I)
+_REL_IS = re.compile(rf"(?<![A-Za-z0-9])({ANY_ID})(?![A-Za-z0-9]|\.\d)[^.;?\n(]{{0,60}}?\b(?:is|are)\s+(?:the\s+|a\s+)?({_UP}|{_DOWN})\s+(?:(?:technique|weakness|class|CWE|ID|one)\s+)?(?:than|of)\s+(?:the\s+)?(?:(?:technique|weakness|class|CWE)\s+)?\(?({ANY_ID})(?![A-Za-z0-9]|\.\d)(?!\s*\?)", re.I)
+
+
+def wrong_relations(think: str) -> list[str]:
+    """Every claim that one ID is broader, parent, more specific or child relative to another ID, checked against the pinned graph."""
+    names, ga, gc = ontology()
+    out = []
+
+    def path(parent: str, child: str) -> bool | None:
+        if parent not in names or child not in names:
+            return None
+        if parent.startswith("T") != child.startswith("T"):
+            return False
+        g = ga if parent.startswith("T") else gc
+        if not (g.has_node(parent) and g.has_node(child)):
+            return None
+        return nx.has_path(g, parent, child)
+
+    for m in _REL_AFTER.finditer(think):  # "A and the more general B": B relates to A
+        a, rel, b = norm_id(m.group(1)), m.group(2).lower(), norm_id(m.group(3))
+        if a == b:
+            continue
+        ok = path(b, a) if re.fullmatch(_UP, rel) else path(a, b)
+        if ok is False:
+            out.append(f"{b} is not {rel} than {a}")
+    for m in _REL_IS.finditer(think):  # "A is more specific than B": A relates to B
+        a, rel, b = norm_id(m.group(1)), m.group(2).lower(), norm_id(m.group(3))
+        if a == b:
+            continue
+        ok = path(a, b) if re.fullmatch(_UP, rel) else path(b, a)
+        if ok is False:
+            out.append(f"{a} is not {rel} than/of {b}")
+    return out
+
+
+_SELF = re.compile(r"[\u2014\u2013-]\s*no\b|\?\s*no\b|\bactually\b|\blet me\b|\bwait\b|\bhmm\b|\bon second thought\b|\bscratch that\b|\bi mean\b|\bI was wrong\b|\bcorrection\b", re.I)
+_SPECULATE = re.compile(r"\b(?:older|newer|earlier|later|previous|prior|current|latest|updated|legacy|recent)\s+(?:versions?|releases?|editions?)\b|\b(?:formerly|previously (?:called|named|known)|used to be|was renamed|were renamed|was merged|was revoked|was deprecated|in (?:newer|older|later|earlier) ATT&CK)\b", re.I)
+_MOST_SPECIFIC = re.compile(rf"(?<![A-Za-z0-9])({ANY_ID})(?![A-Za-z0-9]|\.\d)(?:(?!{ANY_ID})[^.;?\n]){{0,100}}?\bmost specific|\bmost specific(?:(?!{ANY_ID})[^.;?\n]){{0,60}}?(?<![A-Za-z0-9])({ANY_ID})(?![A-Za-z0-9]|\.\d)", re.I)
+
+
+def self_correction(think: str) -> list[str]:
+    return [m.group(0).strip() for m in _SELF.finditer(think)]
+
+
+def speculation(think: str) -> list[str]:
+    return [m.group(0) for m in _SPECULATE.finditer(think)]
+
+
+def parent_called_most_specific(think: str) -> list[str]:
+    """An ID that has children in the pinned graph is called 'the most specific' (D73 rule)."""
+    names, ga, gc = ontology()
+    out = []
+    for m in _MOST_SPECIFIC.finditer(think):
+        i = norm_id(m.group(1) or m.group(2))
+        g = ga if i.startswith("T") else gc
+        if i in names and g.has_node(i) and any(True for _ in g.successors(i)):
+            out.append(f"{i} has children but is called the most specific")
+    return out
+
+
 def loop_flags(think: str) -> dict:
     words = think.split()
     ratio = False
@@ -166,5 +232,7 @@ def loop_flags(think: str) -> dict:
 def judge_think(think: str) -> dict:
     """Flags for one think block. `bad_id` is any wrong name, unknown ID or wrong parent; `loop` is either loop test."""
     wn, un, wp, lp = wrong_names(think), unknown_ids(think), wrong_parents(think), loop_flags(think)
-    return {"wrong_name": wn, "unknown_id": un, "wrong_parent": wp, "loop_ratio": lp["ratio"], "loop_run": lp["run3"],
-            "bad_id": bool(wn or un or wp), "loop": lp["ratio"] or lp["run3"]}
+    wr, sc, sp, pm = wrong_relations(think), self_correction(think), speculation(think), parent_called_most_specific(think)
+    return {"wrong_name": wn, "unknown_id": un, "wrong_parent": wp, "wrong_relation": wr, "loop_ratio": lp["ratio"], "loop_run": lp["run3"],
+            "selfcorr": sc, "speculation": sp, "parent_specific": pm,
+            "bad_id": bool(wn or un or wp or wr), "loop": lp["ratio"] or lp["run3"]}

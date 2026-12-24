@@ -40,3 +40,12 @@ def test_unknown_id_is_flagged(onto):
 def test_loops():
     assert m5_rules.loop_flags(" ".join(["the same sentence again and again"] * 6))["run3"]
     assert not any(m5_rules.loop_flags("A short and varied explanation of one flaw in an input parser that skips a check.").values())
+
+
+def test_relation_claims_and_new_filters(onto):
+    assert m5_rules.wrong_relations("The candidates are CWE-295 (Improper Certificate Validation) and the more general CWE-297 (Host Mismatch).")
+    assert not m5_rules.wrong_relations("The candidates are CWE-297 (Host Mismatch) and the more general CWE-295 (Improper Certificate Validation).")
+    assert m5_rules.self_correction("It could be T1547.001 - no. The best fit is T1564.001.")
+    assert m5_rules.self_correction("Actually, the better ID is CWE-79.")
+    assert m5_rules.speculation("In older versions this was a different technique.")
+    assert m5_rules.parent_called_most_specific("CWE-79 is the most specific fit.")
