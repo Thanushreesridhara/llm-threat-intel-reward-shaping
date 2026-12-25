@@ -112,12 +112,18 @@ def main() -> int:
                    help="keep only prompts of more than this many tokens (the complement of --prompt-tokens-max)")
     p.add_argument("--attention-backend", default=None, help="vLLM attention backend, for example TRITON_ATTN (D59)")
     p.add_argument("--kv-cache-dtype", default=None, help="vLLM KV cache dtype, for example fp8 (D59); default bf16")
+    p.add_argument("--training-sampling", action="store_true",
+                   help="sample as GRPO training does (open_pools.GRPO_SAMPLING, D93): for the pruning rollouts and "
+                        "the temperature test, so for sft-choice and grpo-train only; evaluations keep SAMPLING")
     args = p.parse_args()
     if (args.system == "adapter") != (args.adapter is not None):
         p.error("--system adapter and --adapter go together")
     pool_tasks = [t for t in args.tasks if t in open_pools.TASKS]
     if pool_tasks and args.system in ("b2", "fsec"):
         p.error("the open pools are for b1 and adapter")
+    if args.training_sampling and not set(args.tasks) <= {"sft-choice", "grpo-train"}:
+        p.error("--training-sampling is for sft-choice and grpo-train; every evaluation samples the same way")
+    sampling = open_pools.GRPO_SAMPLING if args.training_sampling else SAMPLING
 
     benchmarks = len(pool_tasks) < len(args.tasks)
     if benchmarks and subprocess.run([sys.executable, str(ROOT / "scripts/verify_frozen.py")]).returncode:
@@ -145,7 +151,7 @@ def main() -> int:
 
     precision = ("8-bit fp8 (vLLM dynamic)" if args.fsec_quant == "fp8" else "4-bit bnb") if fsec else "4-bit bnb"
     config = {"system": args.system, "model": f"{model_id}@{revision}", "quantization": precision,
-              "thinking": True, "sampling": SAMPLING, "samples": args.samples, "greedy": args.greedy,
+              "thinking": True, "sampling": sampling, "samples": args.samples, "greedy": args.greedy,
               "cap": args.cap, "limit": args.limit, "chunk": args.chunk}
     shots = exemplars.load() if args.system == "b2" else []
     if shots:  # added only for B2, so B1's configuration and hash are unchanged
@@ -182,7 +188,7 @@ def main() -> int:
             items = random.Random(42).sample(items, min(args.limit, len(items)))
         prompts = [tok.apply_chat_template([*shots, {"role": "user", "content": i["prompt"]}], tokenize=False,
                                            add_generation_prompt=True, enable_thinking=True) for i in items]
-        passes = [("sampled", SamplingParams(**SAMPLING, n=args.samples, max_tokens=args.cap, seed=42))]
+        passes = [("sampled", SamplingParams(**sampling, n=args.samples, max_tokens=args.cap, seed=42))]
         if args.greedy:
             passes.append(("greedy", SamplingParams(temperature=0.0, max_tokens=args.cap)))
         rows = []

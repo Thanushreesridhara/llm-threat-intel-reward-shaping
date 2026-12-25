@@ -21,6 +21,9 @@ ROOT = Path(__file__).resolve().parents[1]
 OPEN = ("sft", "validation", "grpo")
 TASKS = {"dev-select": ("validation", 250), "sft-choice": ("grpo", 1000), "grpo-train": ("grpo", 6000), "sft-pool": ("sft", 2000)}
 FAMILY = {"nvd": "cwe", "attack": "attack"}
+# How GRPO samples its answers in every arm, and so how Model A answers in the pruning rollouts (D93). Only the temperature differs from
+# the evaluations, which keep SAMPLING in run_eval.py for all systems. Read it from here, so that pruning and training cannot differ.
+GRPO_SAMPLING = {"temperature": 1.0, "top_p": 0.95, "top_k": 20, "min_p": 0.0}
 
 
 def sha(body: bytes | str) -> str:

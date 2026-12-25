@@ -4,6 +4,7 @@ import hashlib
 import json
 import sys
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 from toy_stix import OBJECTS
@@ -158,11 +159,52 @@ def test_the_adapter_must_be_the_one_its_run_recorded(tmp_path):
 @pytest.mark.parametrize("argv", [
     ["--system", "adapter", "--out", "x"], ["--system", "b1", "--adapter", "a", "--out", "x"],
     ["--system", "b2", "--tasks", "dev-select", "--out", "x"],
+    ["--system", "b1", "--tasks", "dev-select", "--training-sampling", "--out", "x"],
+    ["--system", "b1", "--tasks", "sft-choice", "rcm", "--training-sampling", "--out", "x"],
+    ["--system", "b1", "--training-sampling", "--out", "x"],
 ])
 def test_wrong_options_are_refused(argv, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["run_eval.py", *argv])
     with pytest.raises(SystemExit):
         E.main()
+
+
+def test_training_differs_from_the_evaluation_in_the_temperature_only():
+    assert E.SAMPLING == {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0}
+    assert O.GRPO_SAMPLING == E.SAMPLING | {"temperature": 1.0}
+
+
+@pytest.mark.parametrize(("flag", "want"), [([], E.SAMPLING), (["--training-sampling"], O.GRPO_SAMPLING)])
+def test_the_sampling_reaches_the_engine_and_the_configuration(flag, want, monkeypatch, tmp_path):
+    """The whole runner with a stand-in for vLLM."""
+    used = []
+
+    class LLM:
+        def __init__(self, **kwargs):
+            pass
+
+        def get_tokenizer(self):
+            return SimpleNamespace(apply_chat_template=lambda messages, **k: messages[-1]["content"],
+                                   decode=lambda ids, **k: says("T1059.001"))
+
+        def generate(self, prompts, params, lora_request=None):
+            used.append(params)
+            one = SimpleNamespace(token_ids=[1, 2, 3], text=says("T1059.001"), finish_reason="stop")
+            return [SimpleNamespace(outputs=[one] * params.n) for _ in prompts]
+
+    monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(LLM=LLM, SamplingParams=lambda **k: SimpleNamespace(**k)))
+    item = {"task": "grpo-train", "family": "attack", "gold": "T1059.001", "prompt": "x"}
+    items = [item | {"id": f"p{i}"} for i in range(3)]
+    monkeypatch.setattr(E.open_pools, "load", lambda task: items)
+    monkeypatch.setattr(E, "pinned_graphs", lambda: GRAPHS)
+    monkeypatch.setattr(E, "snapshot_download", lambda *a, **k: "model")
+    argv = ["run_eval.py", "--system", "b1", "--tasks", "grpo-train", "--samples", "8", "--out", str(tmp_path), *flag]
+    monkeypatch.setattr(sys, "argv", argv)
+    assert not E.main()
+    assert [{k: getattr(p, k) for k in want} for p in used] == [want]
+    assert json.loads((tmp_path / "config.json").read_text())["sampling"] == want
+    rows = [json.loads(x) for x in (tmp_path / "grpo-train.jsonl").read_text().splitlines()]
+    assert len(rows) == 24 and all(r["score_4096"] == 1.0 for r in rows)
 
 
 def test_real_pools_if_present():
