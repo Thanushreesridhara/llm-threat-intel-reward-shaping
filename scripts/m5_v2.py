@@ -4,6 +4,7 @@
   m5_v2.py --score                         apply all keep rules, print per-rule removals and the coverage tables, test the selection gates
   m5_v2.py --audit                         write the 100-trace audit set (outputs/m5_v2/audit100.txt)
   m5_v2.py --freeze                        freeze the v2 set (read-only, hash in a manifest) only if the gates pass and audit_result.txt says pass
+  m5_v2.py --freeze --exception D84        freeze v2.4 although its audit failed: needs that committed decision; the manifest lists the failed criteria
 
 Keep rules: D68 (format, valid ID, exact gold, think at most 800 Qwen tokens, finish not length, no post-version leakage), D72 (TA ID
 pattern, 6-word instruction copy, version meta-talk) and D73 (wrong ID name or wrong parent against the pinned ontology, repetitive loops).
@@ -280,6 +281,60 @@ def freeze() -> int:
     return 0
 
 
+def failed_criteria(detail: dict, limit: int = 95) -> tuple[dict, dict]:
+    """(scores of all audit criteria, the ones under the limit) from an audit file {criterion: {trace number: reason}}; relations_* are one criterion."""
+    bad = collections.defaultdict(set)
+    for k, v in detail.items():
+        bad["relations correct in the pinned graph" if k.startswith("relations") else k] |= set(v)
+    scores = {k: 100 - len(v) for k, v in bad.items()}
+    return scores, {k: n for k, n in scores.items() if n < limit}
+
+
+def freeze_exception(decision: str) -> int:
+    """Freeze v2.4 although its audit failed. Needs a committed decision that names the exception; the failures go into the manifest.
+    The coverage gates cannot be excepted. The default check in freeze() is not touched and still refuses this set."""
+    import subprocess
+
+    committed = subprocess.run(["git", "show", "HEAD:DECISIONS.md"], cwd=ROOT, capture_output=True, text=True, check=True).stdout
+    row = next((x for x in committed.splitlines() if re.fullmatch(r"D\d+", decision) and x.startswith(f"| {decision} |")), "")
+    if "exception" not in row.lower() or "v2.4" not in row:
+        print(f"{decision!r} is not a committed decision that records an exception for v2.4; nothing frozen")
+        return 1
+    if (OUT / "gates_v24.txt").read_text().strip() != "pass":
+        print("the coverage gates have not passed and cannot be excepted; nothing frozen")
+        return 1
+    scores, failed = failed_criteria(json.loads((OUT / "audit_result_v24.json").read_text()))
+    if not failed or (OUT / "audit_result_v24.txt").read_text().strip() != "fail":
+        print("the audit files do not record a failed audit with its criteria; nothing frozen")
+        return 1
+    body = (OUT / "traces_candidate_v24.jsonl").read_text()
+    digest = hashlib.sha256(body.encode()).hexdigest()
+    if digest not in committed:
+        print("the candidate file is not the one recorded in DECISIONS.md; nothing frozen")
+        return 1
+    frozen, manifest = OUT / "sft_traces_v24.jsonl", ROOT / "data/manifests/m5_sft_traces_v24.json"
+    if frozen.exists() or manifest.exists():
+        same = frozen.exists() and manifest.exists() and hashlib.sha256(frozen.read_bytes()).hexdigest() == digest == json.loads(manifest.read_text())["sha256"]
+        print("the frozen file or its manifest exists;", "identical, nothing to do" if same else "DIFFERENT or incomplete, not overwritten")
+        return 0 if same else 1
+    traces = [json.loads(line) for line in body.splitlines()]
+    new = [t for t in traces if t["sample"] >= 8]
+    rec = {"file": "outputs/m5_v2/sft_traces_v24.jsonl (local, not committed)", "sha256": digest, "traces": len(traces), "prompts_with_trace": len({t["id"] for t in traces}),
+           "status": f"FROZEN UNDER EXCEPTION {decision}. The 100-trace audit FAILED. This set has not passed the M5 quality checks.",
+           "exception_decision": decision, "audit_failed_criteria": {k: f"{n} of 100, limit 95" for k, n in failed.items()}, "audit_scores": scores,
+           "independent_read": (OUT / "owner_read_result_v24.txt").read_text().strip(), "coverage_gates": "pass, after one fallback round",
+           "limitation": "No claim that the explanations of a model trained on this set are reliable.",
+           "teacher": "deepseek/deepseek-v4.1-flash-1214 via deepinfra/fp8, reasoning off (arm B settings)", "prompt_version": M.PROMPT_VERSION_V2,
+           "samples_per_prompt": "8; 16 for the 625 fallback prompts", "traces_from_fallback_samples": len(new), "prompts_with_fallback_traces": len({t["id"] for t in new}),
+           "rules": "D68, D72, D73, D74, D76, D78 and the D79 screen (docs/m5_extract_rule.md, docs/m5_extract_amendment.md)", "max_traces_per_prompt": M.KEEP_MAX}
+    frozen.write_text(body)
+    os.chmod(frozen, 0o444)
+    manifest.write_text(json.dumps(rec, indent=1) + "\n")
+    os.chmod(manifest, 0o444)
+    print(f"FROZEN UNDER EXCEPTION {decision}: {len(traces)} traces, {rec['prompts_with_trace']} prompts, sha256 {digest}; failed criteria {rec['audit_failed_criteria']}")
+    return 0
+
+
 def score2(emit) -> int:
     """Round 2 (D73) with the D74 amendment: boilerplate on a leaf is a selection preference, not a hard filter."""
     rows = M.all_rows()
@@ -391,6 +446,7 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__)
     for f in ("go", "score", "score2", "export30", "audit", "freeze"):
         ap.add_argument(f"--{f}", action="store_true")
+    ap.add_argument("--exception", metavar="DECISION")
     ap.add_argument("--rpm", type=float, default=100.0)
     ap.add_argument("--pause-usd", type=float, default=3.0)
     a = ap.parse_args()
@@ -415,7 +471,7 @@ def main() -> int:
     if a.audit:
         return audit()
     if a.freeze:
-        return freeze()
+        return freeze_exception(a.exception) if a.exception is not None else freeze()
     ap.print_help()
     return 0
 
