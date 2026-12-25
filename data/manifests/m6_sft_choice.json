@@ -1,0 +1,36 @@
+{
+ "file": "outputs/m6/sft_choice_ids.json (local, not committed)",
+ "ids_sha256": "2bb8403284916941a48b1000341926488025511b26f28c04c656cdaa20b518d6",
+ "size": 1000,
+ "drawn_from": "data/m4/pools/grpo.json (frozen, unchanged)",
+ "seed": 870001,
+ "strata": 88,
+ "counts": {
+  "attack leaf": 453,
+  "attack parent-level": 49,
+  "cwe leaf": 125,
+  "cwe parent-level": 373
+ },
+ "labels": 298,
+ "left_for_grpo": {
+  "size": 6000,
+  "ids_sha256": "c2dcf898a96995408d8f46bd02e5f77f03d6306ce0ae806d5ad97dda37104c2c",
+  "counts": {
+   "attack leaf": 2685,
+   "attack parent-level": 313,
+   "cwe leaf": 759,
+   "cwe parent-level": 2243
+  },
+  "labels": 576
+ },
+ "rule_sha256": {
+  "docs/m6_choice_rule.md": "6fb29609ec455546592b444c87f2849aa11a0e9148d429aa68b0b78165a74ddd",
+  "docs/m6_relation_rule.md": "bed21e5e41ac819dc0c767b4157d0617183060b5ecf91df88f8946fae7f2d837",
+  "scripts/m6_choice.py": "d7aa4de31bb92442bad63fc31af23ed86bec5b72797dd76607fce4d1a2fad826",
+  "scripts/m6_relations.py": "87d3a61e5c92eda45d4466a144259b63dc1604d0b6884b0eed22a19521a3208a",
+  "scripts/open_pools.py": "99fea535aaaf4023eac3223cade5506a6928bdf6fba67a488e9dd69c8afe3031",
+  "scripts/run_eval.py": "eb6e77a1074ac647d1f0dd1dcd0deabc3ba86aa9b499790c6fae52435b2b0af7",
+  "src/ctirl/eval/stats.py": "2bbc90247869f2e9a6082b0f3f0eb65a4ba83bb68947afc087f3c59d8ed5d99f",
+  "src/ctirl/eval/answer_types.py": "9f5ff3bcdb41f3e3754b4490080500e93b5fd4842b9f694616c83fb07c793228"
+ }
+}
