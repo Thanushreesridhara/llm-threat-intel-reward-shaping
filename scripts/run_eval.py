@@ -8,6 +8,9 @@ Open pools (scripts/open_pools.py: dev-select, sft-choice, grpo-train, sft-pool)
 The 4,096 view decides for every system and the 1,024 view is reported too (D87). Each row also has the answer type.
 A run on open pools only checks the open pool files and never opens the sealed ones; any other run checks every frozen
 file first. A trained model: --system adapter --adapter DIR, on the same 4-bit base, engine settings and sampling as B1.
+
+--information-only (D96) marks rollouts on grpo-train that only inform a decision: their configuration names the system
+"adapter, information only". scripts/m7_pool.py takes the system "adapter" and nothing else, so it refuses them.
 """
 
 import argparse
@@ -42,6 +45,7 @@ SAMPLING = {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0}
 CAP, SHORT_CAP = 4096, 1024
 CHUNK = 200
 MAX_MODEL_LEN = 8192
+INFORMATION_ONLY = ", information only"
 
 
 def write_atomically(path: Path, rows: list[dict]) -> None:
@@ -115,6 +119,9 @@ def main() -> int:
     p.add_argument("--training-sampling", action="store_true",
                    help="sample as GRPO training does (open_pools.GRPO_SAMPLING, D93): for the pruning rollouts and "
                         "the temperature test, so for sft-choice and grpo-train only; evaluations keep SAMPLING")
+    p.add_argument("--information-only", action="store_true",
+                   help="mark rollouts of an adapter on grpo-train as information for a decision (D96); they can then "
+                        "not become the pruned pool")
     args = p.parse_args()
     if (args.system == "adapter") != (args.adapter is not None):
         p.error("--system adapter and --adapter go together")
@@ -123,6 +130,8 @@ def main() -> int:
         p.error("the open pools are for b1 and adapter")
     if args.training_sampling and not set(args.tasks) <= {"sft-choice", "grpo-train"}:
         p.error("--training-sampling is for sft-choice and grpo-train; every evaluation samples the same way")
+    if args.information_only and (args.system, args.tasks) != ("adapter", ["grpo-train"]):
+        p.error("--information-only is for rollouts of an adapter on grpo-train")
     sampling = open_pools.GRPO_SAMPLING if args.training_sampling else SAMPLING
 
     benchmarks = len(pool_tasks) < len(args.tasks)
@@ -150,7 +159,8 @@ def main() -> int:
         lora = LoRARequest(adapter["adapter_sha256"][:12], 1, str(args.adapter.resolve()))
 
     precision = ("8-bit fp8 (vLLM dynamic)" if args.fsec_quant == "fp8" else "4-bit bnb") if fsec else "4-bit bnb"
-    config = {"system": args.system, "model": f"{model_id}@{revision}", "quantization": precision,
+    system = args.system + INFORMATION_ONLY * args.information_only
+    config = {"system": system, "model": f"{model_id}@{revision}", "quantization": precision,
               "thinking": True, "sampling": sampling, "samples": args.samples, "greedy": args.greedy,
               "cap": args.cap, "limit": args.limit, "chunk": args.chunk}
     shots = exemplars.load() if args.system == "b2" else []

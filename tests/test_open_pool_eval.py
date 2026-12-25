@@ -162,6 +162,10 @@ def test_the_adapter_must_be_the_one_its_run_recorded(tmp_path):
     ["--system", "b1", "--tasks", "dev-select", "--training-sampling", "--out", "x"],
     ["--system", "b1", "--tasks", "sft-choice", "rcm", "--training-sampling", "--out", "x"],
     ["--system", "b1", "--training-sampling", "--out", "x"],
+    ["--system", "b1", "--tasks", "grpo-train", "--information-only", "--out", "x"],
+    ["--system", "adapter", "--adapter", "a", "--tasks", "sft-choice", "--information-only", "--out", "x"],
+    ["--system", "adapter", "--adapter", "a", "--tasks", "grpo-train", "dev-select", "--information-only", "--out",
+     "x"],
 ])
 def test_wrong_options_are_refused(argv, monkeypatch):
     monkeypatch.setattr(sys, "argv", ["run_eval.py", *argv])
@@ -174,9 +178,9 @@ def test_training_differs_from_the_evaluation_in_the_temperature_only():
     assert O.GRPO_SAMPLING == E.SAMPLING | {"temperature": 1.0}
 
 
-@pytest.mark.parametrize(("flag", "want"), [([], E.SAMPLING), (["--training-sampling"], O.GRPO_SAMPLING)])
-def test_the_sampling_reaches_the_engine_and_the_configuration(flag, want, monkeypatch, tmp_path):
-    """The whole runner with a stand-in for vLLM."""
+@pytest.fixture
+def engine(monkeypatch):
+    """A stand-in for vLLM and three made-up prompts; returns the list of the sampling settings that it is asked for."""
     used = []
 
     class LLM:
@@ -193,18 +197,52 @@ def test_the_sampling_reaches_the_engine_and_the_configuration(flag, want, monke
             return [SimpleNamespace(outputs=[one] * params.n) for _ in prompts]
 
     monkeypatch.setitem(sys.modules, "vllm", SimpleNamespace(LLM=LLM, SamplingParams=lambda **k: SimpleNamespace(**k)))
-    item = {"task": "grpo-train", "family": "attack", "gold": "T1059.001", "prompt": "x"}
-    items = [item | {"id": f"p{i}"} for i in range(3)]
-    monkeypatch.setattr(E.open_pools, "load", lambda task: items)
+    monkeypatch.setitem(sys.modules, "vllm.lora.request", SimpleNamespace(LoRARequest=lambda *a: a))
+    monkeypatch.setattr(E.open_pools, "load", lambda task: ITEMS)
     monkeypatch.setattr(E, "pinned_graphs", lambda: GRAPHS)
     monkeypatch.setattr(E, "snapshot_download", lambda *a, **k: "model")
-    argv = ["run_eval.py", "--system", "b1", "--tasks", "grpo-train", "--samples", "8", "--out", str(tmp_path), *flag]
-    monkeypatch.setattr(sys, "argv", argv)
-    assert not E.main()
-    assert [{k: getattr(p, k) for k in want} for p in used] == [want]
+    return used
+
+
+ITEMS = [{"id": f"p{i}", "task": "grpo-train", "family": "attack", "gold": "T1059.001", "prompt": "x"}
+         for i in range(3)]
+
+
+def run(monkeypatch, *argv) -> int:
+    monkeypatch.setattr(sys, "argv", ["run_eval.py", "--tasks", "grpo-train", "--samples", "8", *map(str, argv)])
+    return E.main()
+
+
+@pytest.mark.parametrize(("flag", "want"), [([], E.SAMPLING), (["--training-sampling"], O.GRPO_SAMPLING)])
+def test_the_sampling_reaches_the_engine_and_the_configuration(flag, want, engine, monkeypatch, tmp_path):
+    """The whole runner with a stand-in for vLLM."""
+    assert not run(monkeypatch, "--system", "b1", "--out", tmp_path, *flag)
+    assert [{k: getattr(p, k) for k in want} for p in engine] == [want]
     assert json.loads((tmp_path / "config.json").read_text())["sampling"] == want
     rows = [json.loads(x) for x in (tmp_path / "grpo-train.jsonl").read_text().splitlines()]
     assert len(rows) == 24 and all(r["score_4096"] == 1.0 for r in rows)
+
+
+def test_rollouts_for_information_are_refused_as_the_pruned_pool(engine, monkeypatch, tmp_path):
+    """The check is the one that scripts/m7_pool.py makes before it freezes anything. Without the mark it takes the same
+    answers, so it is the mark that it refuses. The mark cannot be taken off by running again without it (D96)."""
+    import m7_pool
+
+    adapter = tmp_path / "adapter"
+    adapter.mkdir()
+    (adapter / "adapter_model.safetensors").write_bytes(b"weights")
+    (adapter / "adapter_config.json").write_text(json.dumps({"r": 16}))
+    digest = E.adapter_info(adapter)["adapter_sha256"]
+    common = ["--system", "adapter", "--adapter", adapter, "--training-sampling"]
+    assert not run(monkeypatch, *common, "--out", tmp_path / "real")
+    assert not run(monkeypatch, *common, "--information-only", "--out", tmp_path / "info")
+    prompts, _ = m7_pool.read_rollouts(tmp_path / "real", ITEMS, digest, set())
+    assert len(prompts) == 3
+    with pytest.raises(SystemExit, match="other settings.*adapter, information only"):
+        m7_pool.read_rollouts(tmp_path / "info", ITEMS, digest, set())
+    before = (tmp_path / "info/config.json").read_text()
+    assert run(monkeypatch, *common, "--out", tmp_path / "info") == 2
+    assert (tmp_path / "info/config.json").read_text() == before
 
 
 def test_real_pools_if_present():
