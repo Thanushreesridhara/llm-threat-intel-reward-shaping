@@ -1,6 +1,6 @@
 # Handoff for a new chat (2026-12-25, afternoon)
 
-Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last rows of `DECISIONS.md` (D84 to D95), `reports/M6.md`, `reports/M7_plan.md`, `reports/M7_code.md`.
+Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last rows of `DECISIONS.md` (D84 to D97), `reports/M6.md`, `reports/M7_plan.md`, `reports/M7_code.md`.
 
 ## Where the project stands
 - **M0 to M4: done.** M4 is frozen (tag `m4-freeze`, on the remote too). The backup of the ID lists is in the `backups` folder of the home directory, on the same disk as the repository.
@@ -41,6 +41,7 @@ The gradients of the float16 check in `outputs/m6/precision` (7.8 GB) can be del
 - `docs/m6_choice_rule.md`, `docs/m6_relation_rule.md` and their scripts are hashed. `scripts/m6_choice.py decide` stops if they differ from the committed version.
 - v6 and the 200 prompts of the D82 pilot are spent. `excluded()` in `scripts/m5_v3.py` covers all reads up to D81, v6 included; the pilot prompts (`outputs/m5_v3/pilot_prompts.json`) must be added.
 - Several chats share this checkout. Commit your own files by path, never with `git add -A`.
+- **While M7 runs, no other chat may edit `src/` or the M7 scripts** (owner, D97). An uncommitted change there, or in `scripts/run_eval.py`, `scripts/open_pools.py`, `docs/m7_*` or `uv.lock`, holds up the next step. A committed change to the training code stops M7 until the owner decides. `scripts/m7_all.py --status` shows whether M7 is running.
 - Never commit `outputs/`, `logs/`, trace text, item text or ID lists. Never print keys. Never modify `docs/PLAN.md`.
 - Benchmarks and sealed pools are for M10 only.
 - DevOps, AI infrastructure and release work has a separate owner (D51, D52).

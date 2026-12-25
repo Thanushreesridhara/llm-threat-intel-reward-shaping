@@ -8,6 +8,7 @@ Rule: docs/m7_accept_rule.md.
 This is the only script that opens Dev-Accept. scripts/run_eval.py makes the answers, with the settings of every other evaluation.
 Shown, and written once to outputs/m7/accept.json: the share of valid formats of each final model, whether B' and C are clearly worse
 than Model A, and go or no-go. No accuracy, no difference and no interval is shown: they would give C minus B'.
+C1's share of valid formats is shown as well, but it cannot cause a no-go (D97).
 Exit code 0: go. 3: no-go, stop and ask. 1: refused or failed.
 """
 
@@ -109,12 +110,17 @@ def right_and_valid(name: str, model: dict, ids: list[str]) -> tuple[list[float]
 # --- the rule ---------------------------------------------------------------------------------------------------------
 
 
+def limited(name: str) -> bool:
+    """Does the limit on valid formats hold for this model? For all but C1, which starts without SFT and is descriptive only (D97)."""
+    return name.rsplit("_", 1)[0] != "C1"
+
+
 def judge(shares: dict[str, tuple[list[float], float]], seeds: list[int]) -> dict:
     """`shares`: for Model A and every final model, the share of right answers per item and the share of valid formats."""
     model = np.array(shares[MODEL_A][0])
     worse = {arm: crossed_interval(np.stack([np.array(shares[f"{arm}_{s}"][0]) - model for s in seeds], axis=1))["ci_high"] < 0 for arm in COMPARED}
     valid = {name: v for name, (_, v) in shares.items() if name != MODEL_A}
-    return {"go": all(v >= MIN_FORMAT for v in valid.values()) and not any(worse.values()), "valid_format": valid, "clearly_worse": worse}
+    return {"go": all(v >= MIN_FORMAT for name, v in valid.items() if limited(name)) and not any(worse.values()), "valid_format": valid, "clearly_worse": worse}
 
 
 def show(result: dict) -> None:
@@ -123,7 +129,8 @@ def show(result: dict) -> None:
         return f"{G.LABELS.get(arm, arm)} {seed}"
 
     for name, v in result["valid_format"].items():
-        print(f"{label(name)}: valid format {100 * v:.2f}%" + ("" if v >= MIN_FORMAT else f", BELOW {MIN_FORMAT:.0%}"))
+        below = "" if v >= MIN_FORMAT else f", BELOW {MIN_FORMAT:.0%}"
+        print(f"{label(name)}: valid format {100 * v:.2f}%" + (below if limited(name) else ", reported only"))
     for arm, worse in result["clearly_worse"].items():
         print(f"{G.LABELS.get(arm, arm)}: {'CLEARLY WORSE' if worse else 'not clearly worse'} than Model A")
     print("GO to M10" if result["go"] else "NO-GO: stop and ask")

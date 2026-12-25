@@ -40,10 +40,18 @@ def judged(lost: dict | None = None, valid: dict | None = None) -> dict:
     return A.judge(shares, SEEDS)
 
 
-def test_equal_models_are_a_go_and_every_final_model_needs_95_percent_valid_format():
+def test_equal_models_are_a_go_and_every_final_model_but_c1_needs_95_percent_valid_format():
     assert judged() == {"go": True, "valid_format": dict.fromkeys(RUNS, 1.0), "clearly_worse": {"Bp": False, "C": False}}
-    for name in RUNS:  # C1, C2, R and B'' count as well
+    for name in set(RUNS) - {"C1_42"}:  # C2, R and B'' count as well
         assert judged(valid={name: 0.95})["go"] and not judged(valid={name: 0.9496})["go"]
+
+
+def test_the_valid_format_of_c1_is_reported_and_cannot_cause_a_no_go():
+    for share in (0.9496, 0.403, 0.0):
+        got = judged(valid={"C1_42": share})
+        assert got["go"] and got["valid_format"]["C1_42"] == share
+    assert not judged(valid={"C1_42": 0.403, "C2_42": 0.9496})["go"]  # the others keep the limit
+    assert not judged(valid={"C1_42": 0.403}, lost={f"Bp_{s}": 4 for s in SEEDS})["go"]
 
 
 def test_clearly_worse_means_that_the_whole_interval_is_below_0():
@@ -74,6 +82,11 @@ def adapter(folder: Path) -> str:
 def finish(root: Path, name: str, finite: bool = True) -> None:
     record = {"adapter_sha256": adapter(root / f"outputs/m7/runs/{name}/adapter"), "config_hash": "c", "finite_weights": finite}
     (root / f"outputs/m7/runs/{name}/runs.jsonl").write_text(json.dumps(record) + "\n")
+
+
+def not_finite(root: Path, name: str) -> None:
+    log = root / f"outputs/m7/runs/{name}/runs.jsonl"
+    log.write_text(log.read_text().replace('"finite_weights": true', '"finite_weights": false'))
 
 
 class LLM:
@@ -167,7 +180,7 @@ def test_every_model_answers_the_dev_accept_items_once_and_only_the_verdict_is_s
     assert {r["id"] for r in rows} == set(ACCEPT) and len(rows) == 1250
     shown = capsys.readouterr().out.splitlines()
     verdict = [x for x in shown if not x.startswith(("CHUNK", "TASK", "TYPES", "DONE"))]  # run_eval.py prints here only in this test
-    assert verdict == [*(f"{G.LABELS.get(n.split('_')[0], n.split('_')[0])} {n.split('_')[1]}: valid format 100.00%" for n in RUNS),
+    assert verdict == [*(f"{G.LABELS.get(n.split('_')[0], n.split('_')[0])} {n.split('_')[1]}: valid format 100.00%" + ", reported only" * (n == "C1_42") for n in RUNS),
                        "B': not clearly worse than Model A", "C: not clearly worse than Model A", "GO to M10"]
     saved = json.loads((world / A.RESULT).read_text())
     assert set(saved) == {"go", "valid_format", "clearly_worse", "rule_sha256"} and saved["go"] is True
@@ -176,16 +189,26 @@ def test_every_model_answers_the_dev_accept_items_once_and_only_the_verdict_is_s
 
 
 def test_a_worse_arm_a_broken_format_or_weights_that_are_not_finite_are_a_no_go(world, capsys):
-    LLM.wrong, LLM.broken = {f"C_{s}": 30 for s in SEEDS}, {"C1_42"}
-    finish_again = world / "outputs/m7/runs/R_42/runs.jsonl"
-    finish_again.write_text(finish_again.read_text().replace('"finite_weights": true', '"finite_weights": false'))
+    LLM.wrong, LLM.broken = {f"C_{s}": 30 for s in SEEDS}, {"C2_42"}
+    not_finite(world, "R_42")
     assert A.main(["--go", "D2"]) == 3
     shown = capsys.readouterr().out
-    for line in ("C1 42: valid format 80.00%, BELOW 95%", "R 42: valid format 0.00%, BELOW 95%", "C: CLEARLY WORSE than Model A",
+    for line in ("C2 42: valid format 80.00%, BELOW 95%", "R 42: valid format 0.00%, BELOW 95%", "C: CLEARLY WORSE than Model A",
                  "B': not clearly worse than Model A", "NO-GO: stop and ask"):
         assert line in shown.splitlines()
     assert "R_42" not in [name for name, _ in LLM.asked]  # it has no answers to give
     assert json.loads((world / A.RESULT).read_text())["go"] is False
+
+
+def test_a_broken_format_or_weights_that_are_not_finite_in_c1_are_shown_and_the_result_is_a_go(world, capsys):
+    LLM.broken = {"C1_42"}
+    for share in ("80.00", "0.00"):
+        assert A.main(["--go", "D2"]) == 0
+        shown = capsys.readouterr().out.splitlines()
+        assert f"C1 42: valid format {share}%, reported only" in shown and "GO to M10" in shown
+        assert json.loads((world / A.RESULT).read_text())["valid_format"]["C1_42"] == float(share) / 100
+        (world / A.RESULT).unlink()  # for a second check, which the real command refuses
+        not_finite(world, "C1_42")
 
 
 def test_dev_accept_stays_closed_before_the_end_and_without_a_decision(world, capsys, monkeypatch):

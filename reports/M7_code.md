@@ -10,6 +10,8 @@ New since the first version (`fe342d9`):
 - the sampling of the training is one shared setting, `GRPO_SAMPLING` in `scripts/open_pools.py`. The pruning rollouts and all arms read it from there;
 - the owner confirmed what "moved" means. It is in the plan, section 4, step 3.
 
+Changed after the second version (`56a72f9`): C1 is left out of the 95% rule (D97). In the code only `scripts/m7_accept.py` and its tests changed, and the rule was amended.
+
 ## 1. What has to happen, in order
 The texts in quotes have to stand, word for word, in a committed owner row of `DECISIONS.md`. The M7 scripts check this and refuse otherwise. `run_eval.py` (step 2) has no such check.
 
@@ -40,7 +42,7 @@ The go for the runs can wait until the timing run has shown how long they take. 
 **What this means for other work during M7:** a change under `src/`, or in the M7 scripts, `run_eval.py` or `open_pools.py`, that is left uncommitted holds up the next step. A committed change to the training code stops M7 until the owner decides.
 
 ## 3. Tested on the CPU
-77 tests cover M7 and all pass, and so do the 440 other tests of the repository. They use a tiny random model, made-up prompts and stand-ins for the vLLM engine and the GPU meter.
+79 tests cover M7 and all pass, and so did the 440 other tests that the repository had at `56a72f9`. They use a tiny random model, made-up prompts and stand-ins for the vLLM engine and the GPU meter.
 
 | Requirement | What the tests show |
 |---|---|
@@ -54,12 +56,12 @@ The go for the runs can wait until the timing run has shown how long they take. 
 | Refusals | No start without a committed owner decision, with uncommitted code, with a busy GPU, before the GPU checks have passed, or out of the planned order. A finished run cannot be started again. |
 | Log of section 7 of the plan | Every field is present in every step. |
 | "Moved" check | Prints only "moved" or "not moved" for each arm. No score is shown or logged. The scores do stand in the files under `outputs/m7`, so nobody should open those before the check. |
-| Go or no-go on Dev-Accept | The rule at its limits, worked out by hand. Dev-Accept stays closed until every planned run is finished. Every model answers once, also after a crash. No accuracy, difference or interval is shown. |
+| Go or no-go on Dev-Accept | The rule at its limits, worked out by hand. C1 is reported and cannot cause a no-go. Dev-Accept stays closed until every planned run is finished. Every model answers once, also after a crash. No accuracy, difference or interval is shown. |
 | Script for all runs | The order of the plan, both stops, resume, refusals, waiting. If it is killed, the running step finishes and no second script can start meanwhile. |
 
 - **The whole milestone in small:** one test runs the real scripts through `m7_all.py` with two seeds, 10 runs, a crash on the way and both stops, up to the go.
 - **Unsloth:** another test uses Unsloth's own version of the trainer, the one that trains on the GPU.
-- **Can the tests fail?** I put 40 errors into a copy of the code, one at a time, for example a skipped approval check, a wrong limit or a missing resume. The tests caught all 40.
+- **Can the tests fail?** I put 48 errors into a copy of the code, one at a time, for example a skipped approval check, a wrong limit or a missing resume. The tests caught all 48.
 
 ## 4. Still needs the GPU
 Step 5 runs these checks on the real model first and prints PASS or FAIL for each. No training run can start before all have passed.
@@ -82,13 +84,16 @@ The resume test cannot ask for identical weights: on this GPU two equal calls gi
 4. **Nothing noticed if the training code changed between two runs.** Now no run starts, and none is resumed, with other code than the runs before it.
 5. **A second trainer in the same process became very slow**, because TRL leaves settings for distributed training behind. They are now removed.
 
-## 6. My readings, to correct if wrong
-**New, about the go or no-go and the order:**
-- **"Every final model" includes C1 and C2.** C1 starts without SFT, and the untrained model gives the valid format in only 40.3% of its answers. If C1 is still below 95% after 1,000 steps, that alone means no-go.
-- **A run whose weights are no longer finite** has 0% valid format, so it means no-go as well.
+## 6. Readings
+**Settled by the owner on 2026-12-25 (D97):**
+- **C1 cannot cause a no-go.** Its valid format is reported. The 95% limit stays for every other final model, C2 included.
+- **The script stops before seed 42 too,** because the number of seeds has to be committed first.
+- **Changed code holds up or stops M7,** as section 2 says. While M7 runs, no other chat may edit `src/` or the M7 scripts.
+
+**Mine, to correct if wrong, about the go or no-go and the order:**
+- **A run whose weights are no longer finite** has 0% valid format, so it means no-go, except for C1.
 - **The check only rules out large losses**, about 5 to 8 points. Smaller ones often pass. The rule has the table.
 - **It shows no accuracy, difference or interval,** because the two differences from Model A side by side would give C minus B'.
-- **The script stops before seed 42 too,** because the number of seeds has to be committed first.
 - **"go for the M7 GRPO runs" also covers** the answers on Dev-Select and Dev-Accept.
 
 **As before:**
@@ -112,9 +117,9 @@ Rules, written before any run:
 | Rule | SHA-256 |
 |---|---|
 | `docs/m7_moved_rule.md` | `35dc621cd3c9faebc38dd8af2d08ed585e8915d5a64b97212903d632962f3223` |
-| `docs/m7_accept_rule.md` | `6b774b60e05d631035740a14d7ea02234a68c48770fc84a181712b1e8f9ed723` |
+| `docs/m7_accept_rule.md` | `fe80eb4f084b21fd23e2b7156358013f78186c424d69982a9e251527ae216d31` |
 
-The first one was `39447953…` before. Only its last section changed: the owner's confirmation replaces "my reading". The message of commit `a15da68` has placeholders where these two hashes should stand; they are the ones above.
+The first one was `39447953…` before. Only its last section changed: the owner's confirmation replaces "my reading". The second one was `6b774b60e05d631035740a14d7ea02234a68c48770fc84a181712b1e8f9ed723` before D97. The message of commit `a15da68` has placeholders where two hashes should stand. They are the first one in the table and the one before D97.
 
 | File | What it does | SHA-256 |
 |---|---|---|
@@ -122,7 +127,7 @@ The first one was `39447953…` before. Only its last section changed: the owner
 | `scripts/m7_pool.py` | checks on the rollouts, freeze, rewards of each arm | `6f1475103ec3c86bb4ec8fdabd1a49e9d230a91d1262d6dcdebe04ed4ba91de6` |
 | `scripts/m7_grpo.py` | GPU checks, seed rule, runs, Dev-Select | `b7218679eef15773f37a05d7a844e809694f9b4da8aee03c2d41a19045995a03` |
 | `scripts/m7_moved.py` | moved or not moved | `2eacc7ebd4919e6f816a7ac6f30b9928f947ae37ff08be2661d4e30a9e040a7f` |
-| `scripts/m7_accept.py` | go or no-go on Dev-Accept | `df020769fee3293f412bd0ead483a715b5541808a1ee77ac83e7da965c21f5e5` |
+| `scripts/m7_accept.py` | go or no-go on Dev-Accept | `da929912d9823203fcd32bb6590f171a64b072043bdf8c66e6965c2c197df7fb` |
 | `scripts/m7_all.py` | everything in order | `15cf63473dd447bf8a83546c2eabeba577bd572d5c9e32c06610fc81bf1ac6b6` |
 | `scripts/m7_smoke.sh` | the GPU checks and the timing run | `35450f0836ed1ad87c804366369cff99d7be2b67ac65f0f72c7ef9f814233af8` |
 

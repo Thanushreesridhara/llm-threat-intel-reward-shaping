@@ -89,7 +89,8 @@ The limits are checked for all ten seeds, because the number of seeds is decided
    - **Shifts in the shares of the answers count** (settled by the owner, 2026-12-25). So an arm that only becomes surer of Model A's usual answer has moved as well. The second sample of Model A has the same number of answers as the arm, five per item. The rule in full: [m7_moved_rule.md](../docs/m7_moved_rule.md).
    - The script prints only "moved" or "not moved" for each arm. It prints no accuracy, so **which arm leads cannot play a role.**
 4. The other seeds, one seed at a time, all arms of a seed before the next seed. Then C1 and C2.
-5. **Dev-Accept once, for go or no-go to M10.** Go if every final model has at least 95% valid format, and neither B' nor C is clearly worse than Model A (interval over seeds and items not entirely below 0). C minus B' is not computed there. No-go means stop and ask.
+5. **Dev-Accept once, for go or no-go to M10.** Go if every final model except C1 has at least 95% valid format, and neither B' nor C is clearly worse than Model A (interval over seeds and items not entirely below 0). C minus B' is not computed there. No-go means stop and ask.
+   - **C1 cannot cause a no-go** (settled by the owner on 2026-12-25, before any M7 run; D97). Its valid format is reported. C1 starts without SFT and is descriptive only.
 
 **When a run goes wrong**
 - A crashed run is resumed from its last checkpoint.
@@ -176,7 +177,7 @@ The old plan had 213 h for M7.
 - SFT-choice may have near-duplicates among the training prompts. It is not a test set for these models.
 
 ## 10. Settled and open
-**Settled by the owner (D91):** the plan; one Model A; the 13 long prompts left out; the 1,024-token limit at pruning; the limits of 3 points and 10% for R, the definition of "moved", and 95% valid format for the go. Added on 2026-12-25: for "moved", shifts in the shares of the answers count (section 4, step 3).
+**Settled by the owner (D91):** the plan; one Model A; the 13 long prompts left out; the 1,024-token limit at pruning; the limits of 3 points and 10% for R, the definition of "moved", and 95% valid format for the go. Added on 2026-12-25: for "moved", shifts in the shares of the answers count (section 4, step 3); C1 is left out of the 95% rule (D97; section 4, step 5).
 
 **My readings, to correct if wrong:** the limits for R hold for all ten seeds; a donor needs at least one wrong valid answer; a run with weights that are not finite counts as all wrong; a run's time is taken from the timing run.
 
