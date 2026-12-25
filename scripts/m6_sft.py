@@ -175,10 +175,15 @@ def metrics(out: Path) -> dict:
 
 
 def check(a) -> int:
-    """In a new process: Trainer's first loss equals the response-only loss worked out from the logits, and the saved adapter gives the losses of the trained model."""
+    """In a new process: Trainer's first loss equals the response-only loss worked out from the logits, and the saved adapter gives exactly the losses of the trained model.
+
+    The adapter goes into a model built as for training. Until 2026-12-25 it was loaded with PeftModel and allowed 1%: that path rounds differently (up to 1.2% per
+    row), and the adapter of step 300 differed by only 1.5%, so the check could hardly tell a wrong adapter from the right one."""
     import unsloth  # noqa: F401
     import gc
     import torch
+    from peft import set_peft_model_state_dict
+    from safetensors.torch import load_file
 
     cfg = json.loads((a.out / "config.json").read_text())
     ex, digest = examples_of(cfg["data"])
@@ -192,11 +197,13 @@ def check(a) -> int:
     gc.collect()
     torch.cuda.empty_cache()
     want = [json.loads(x) for x in (a.out / "runs.jsonl").read_text().splitlines()][-1]["probe"]
-    got = by_hand(load_model(cfg["seed"], adapter=a.out / "adapter"), [ex[i] for i in PROBE_ROWS])
+    model = load_model(cfg["seed"])
+    unexpected = set_peft_model_state_dict(model, load_file(str(a.out / "adapter/adapter_model.safetensors"))).unexpected_keys
+    got = by_hand(model, [ex[i] for i in PROBE_ROWS])
     rel = max(abs(g[0] - w[0]) / w[0] for g, w in zip(got, want, strict=True))
     mean = lambda p: sum(x for x, _ in p) / sum(n for _, n in p)  # noqa: E731
     print(f"reload: loss on {len(want)} fixed rows, trained model {mean(want):.5f}, adapter from disk {mean(got):.5f}, largest relative difference per row {rel:.2e}")
-    ok = abs(hand - first["loss"]) / hand < 0.01 and rel < 0.01
+    ok = abs(hand - first["loss"]) / hand < 0.01 and rel == 0 and not unexpected
     print("CHECK " + ("PASS" if ok else "FAIL"))
     return 0 if ok else 1
 
