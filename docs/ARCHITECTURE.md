@@ -21,7 +21,7 @@ The research reasoning stays in its own documents. Read them for the why:
 | M3 | Evaluation harness, baselines B1 and B2, reference model | done ([reports/M3.md](../reports/M3.md)) |
 | M4 | Data layer, dedup, five pools, freeze | done, frozen, tag `m4-freeze` ([reports/M4.md](../reports/M4.md)) |
 | M5 | Teacher traces | closed with an exception: the set for SFT is v2.4, frozen although it **failed** the 100-trace audit (D84, [reports/M5_v2.md](../reports/M5_v2.md)). Earlier: pilot ([reports/M5_pilot.md](../reports/M5_pilot.md)), arm B run ([reports/M5_full.md](../reports/M5_full.md)), v1 ([reports/M5_freeze.md](../reports/M5_freeze.md)) |
-| M6 | Model A (supervised fine-tuning) | six models trained and compared; the choice of Model A waits for the owner (D92, D95) |
+| M6 | Model A (supervised fine-tuning) | six models trained and compared; the choice of Model A waits for the owner (D92, D95, D98) |
 | M7 | Control arms B' and B'' (GRPO) | **planned** |
 | M8 | Model C (GRPO with the ontology reward) | **planned** |
 | M9 | Ablations C1 and C2 | **planned** |
@@ -79,7 +79,7 @@ Notes on the diagram:
 | `src/ctirl/train/` | SFT (`sft.py`) and GRPO (`grpo.py`). The GRPO code is tested on the CPU only and has trained nothing ([reports/M7_code.md](../reports/M7_code.md)) |
 | `src/ctirl/rsi/` | Empty package |
 | `scripts/` | Download, dedup, pool, freeze, evaluation and M5 scripts |
-| `tests/` | 517 tests pass (`.venv/bin/python -m pytest -q`) |
+| `tests/` | 528 tests pass (`.venv/bin/python -m pytest -q`) |
 | `data/manifests/` | Hash manifests and count files (committed) |
 | `data/PROVENANCE.md` | Pinned versions, URLs and hashes |
 

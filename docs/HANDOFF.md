@@ -1,15 +1,15 @@
-# Handoff for a new chat (2026-12-25, afternoon)
+# Handoff for a new chat (2026-12-25, evening)
 
-Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last rows of `DECISIONS.md` (D84 to D97), `reports/M6.md`, `reports/M7_plan.md`, `reports/M7_code.md`.
+Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last rows of `DECISIONS.md` (D84 to D98), `reports/M6.md`, `reports/M7_plan.md`, `reports/M7_code.md`.
 
 ## Where the project stands
 - **M0 to M4: done.** M4 is frozen (tag `m4-freeze`, on the remote too). The backup of the ID lists is in the `backups` folder of the home directory, on the same disk as the repository.
 - **M5: closed with an exception (D84).** v2.4 **failed the 100-trace audit. Never write that it passed.**
-- **M6: six SFT models are trained and compared; Model A is not settled (D92, D95).** The quote set is more accurate, so it wins under the rule of D87. But its models give far fewer prompts with both right and wrong answers, and for that case the rule says stop and ask. The quote model was then tested at temperature 1.0 and **failed the test (D95)**. The six training runs were checked for the float16 fault and are not affected (D94).
-- **M7: the plan is approved (D91). Nothing has been trained.** The pruning rollouts (D88, D90) have not run, because they need a settled Model A and sampling temperature. The GRPO code is written and tested on the CPU by another chat (`reports/M7_code.md`); its GPU checks have not run.
+- **M6: six SFT models are trained and compared; Model A is not settled (D92, D95).** The quote set is more accurate, so it wins under the rule of D87. But its models give far fewer prompts with both right and wrong answers, and for that case the rule says stop and ask. The quote model was then tested at temperature 1.0 and **failed the test (D95)**. The six training runs were checked for the float16 fault and are not affected (D94). Three options were compared on the GRPO prompts, for information only (D96, D98).
+- **M7: the plan is approved (D91). Nothing has been trained.** The real pruning rollouts (D88, D90) have not run, because they need a settled Model A and sampling temperature. The GRPO code is written and tested on the CPU by another chat (`reports/M7_code.md`); its GPU checks have not run.
 
 ## Waiting for the owner
-1. **Which model becomes Model A, and at which temperature GRPO samples** (`reports/M6.md`, section 7). SFT-choice has been used twice. A third use needs the owner's word again.
+1. **Which model becomes Model A, and at which temperature GRPO samples** (`reports/M6.md`, section 8, with a table and a recommendation that decides nothing). SFT-choice has been used twice. A third use needs the owner's word again.
 2. The go for GRPO training, after M6 is accepted.
 3. Before M10: which examples B2 gets on the holdout (`reports/M7_plan.md`, section 10).
 
@@ -19,6 +19,7 @@ Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last 
 | SFT sets | `outputs/m5_v2/sft_traces_v24.jsonl` (SHA-256 `56fb9a61…`), `outputs/m6/sft_quote_v24.jsonl` (`2b53301a…`); read-only, manifests in `data/manifests/` |
 | Models | `outputs/m6/sft/<v24 or quote>_<42, 1337 or 80085>/adapter`; hashes in `data/manifests/m6_sft_models.json` |
 | Their answers | `outputs/m6/eval/<set>_<seed>/sft-choice.jsonl`; at temperature 1.0 in `quote_42_t1` and `v24_42_t1`; Dev-Select in `quote_42_dev` and `b1_dev` |
+| Rollouts for information only | `outputs/m6/options/<quote_42_t1, v24_42_t1 or v24_42_t06>/grpo-train.jsonl`, made with `run_eval.py --information-only`. `scripts/m7_pool.py` refuses them. Do not remove the mark; `scripts/m6_options.py` prints their table |
 | SFT-choice | `outputs/m6/sft_choice_ids.json`, read-only. Without it `scripts/open_pools.py` gives out no GRPO prompts |
 
 The gradients of the float16 check in `outputs/m6/precision` (7.8 GB) can be deleted. `scripts/m6_precision.py` makes them again in about 8 minutes.

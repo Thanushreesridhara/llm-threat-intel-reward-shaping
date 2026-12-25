@@ -181,6 +181,6 @@ The old plan had 213 h for M7.
 
 **My readings, to correct if wrong:** the limits for R hold for all ten seeds; a donor needs at least one wrong valid answer; a run with weights that are not finite counts as all wrong; a run's time is taken from the timing run.
 
-**Open now, for the owner:** which model is Model A, and at which temperature training draws its answers (D95). The rollouts for section 3 wait for both.
+**Open now, for the owner:** which model is Model A, and at which temperature training draws its answers (D95). The rollouts for section 3 wait for both. Rollouts of three options exist for information only ([M6.md](M6.md), section 8; D96, D98); they fill no *open* cell of this plan.
 
 **Open, before M10:** B2's three examples show the CTIBench answer format, not the format of the holdout prompts. Either B2 runs on the holdout with these examples, or it gets examples in the right format, written without looking at any test item.
