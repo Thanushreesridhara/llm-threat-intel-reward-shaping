@@ -66,16 +66,19 @@ The limits are checked for all ten seeds, because the number of seeds is decided
 
 **What 0.95 means.** For two arms with signals of equal size, about 32% of the signal still differs at a correlation of 0.95. On the teacher's answers (a proxy, prompts with 8 of 8 right left out) the correlation is 0.997 and 8% differs.
 
-**The even version cannot match C in everything**, because it spreads the credits. On the teacher's saved answers (a proxy: 1,092 SFT-pool prompts that are not always right, ID term only):
+**Trial on the teacher's saved answers** (a proxy: 1,092 SFT-pool prompts that are not always right, ID term only, ten seeds). The rule and the code were committed first (D91). Model A's rollouts decide, not this table:
 
-| | C | R even, five seeds | B' |
-|---|---|---|---|
-| Wrong valid answers with credit | 55.2% | 53.4 to 56.1% | 0% |
-| Mean credit | 0.165 | 0.156 to 0.166 | 0 |
-| Groups of 6 without reward variance | 42.6% | 36.3 to 37.5% | 50.6% |
-| Mean absolute advantage | 0.152 | 0.168 to 0.173 | 0.179 |
+| | C | R even | R clustered | B' |
+|---|---|---|---|---|
+| Wrong valid answers with credit | 55.2% | 53.4 to 56.1% | 55.8 to 60.3% | 0% |
+| Mean credit | 0.165 | 0.152 to 0.168 | 0.168 to 0.190 | 0 |
+| Groups of 6 without reward variance | 42.6% | 36.0 to 37.5% | 48.5 to 49.7% | 50.6% |
+| Mean absolute advantage | 0.152 | 0.168 to 0.173 | 0.149 to 0.154 | 0.179 |
+| Within the limits | | yes | **no** (worst seed: 5.0 points, 15%) | |
 
-The clustered version has not been computed yet; its rule is written down first.
+- The even version spreads the credits, so more groups have a signal than in C. The clustered version overshoots: a donor whose wrong answers all earn the same makes the whole group equal.
+- The clustered version also pays too much here. Prompts with few wrong answers earn more credit per answer, and they are picked as donors as often as the others.
+- **What this means for C against R:** the even version has more signal than C, so if C still beats it, the amount of signal is not the reason. The clustered version has less, so there it could be part of the reason.
 
 ## 4. Order and stop rules
 1. M7 code and its tests: beta 0, R, pool exclusion, answer-type logging, exact resume (20 steps against 10 + stop + 10).
