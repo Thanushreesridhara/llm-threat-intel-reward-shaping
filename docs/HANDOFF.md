@@ -26,13 +26,13 @@ The gradients of the float16 check in `outputs/m6/precision` (7.8 GB) can be del
 ## Next work, once Model A and the temperature are settled
 `reports/M7_code.md`, section 1, lists every step, its command and the owner's words that the scripts look for in `DECISIONS.md`. Use one GPU job at a time, and check first that no other job is running.
 1. **Pruning rollouts** (15 to 40 minutes, resumable). The filter leaves out the 13 prompts that are too long:
-   `scripts/run_eval.py --system adapter --adapter outputs/m6/sft/<chosen>/adapter --tasks grpo-train --samples 8 --chunk 500 --prompt-tokens-max 1536 --out outputs/m7/prune`
+   `scripts/run_eval.py --system adapter --adapter outputs/m6/sft/<chosen>/adapter --tasks grpo-train --samples 8 --training-sampling --chunk 500 --prompt-tokens-max 1536 --out outputs/m7/prune`
 2. **Checks of the M7 plan, section 3** (CPU):
    `scripts/m7_advantages.py outputs/m7/prune/grpo-train.jsonl --gold-field gold --where mode=sampled --cut-tokens 1024` (row "not always exact") and
    `scripts/m7_control_r.py outputs/m7/prune/grpo-train.jsonl --pool grpo --cut-tokens 1024` (picks the version of control R). `scripts/m7_pool.py` makes the same checks and later freezes the pool.
 3. Fill the open cells of the plan, report and stop. Freezing the pruned pool, the GPU checks and training need the owner's go.
 
-**The sampling of GRPO training has one place: `GRPO_SAMPLING` in `scripts/open_pools.py`.** It says temperature 1.0 since the test of D93 and is not settled. For 1.0, add `--training-sampling` to the rollouts. For 0.6, change the value there and in its test (`tests/test_open_pool_eval.py`), and leave the option out. The M7 code chat is changing its scripts to read the value from there.
+**The sampling of GRPO training has one place: `GRPO_SAMPLING` in `scripts/open_pools.py`.** Pruning (`--training-sampling`) and the M7 scripts read it from there. It says temperature 1.0 since the test of D93 and is not settled. If the owner chooses 0.6, change the value there and in its test (`tests/test_open_pool_eval.py`). If the owner makes an exception for 1.0, `scripts/m7_pool.py` needs a change first: it stops as long as the test of D93 has failed.
 
 ## Rules that are easy to break
 - Paid calls need approval for each run: provider, model, estimate. None is approved now.

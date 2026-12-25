@@ -79,7 +79,7 @@ Notes on the diagram:
 | `src/ctirl/train/` | SFT (`sft.py`) and GRPO (`grpo.py`). The GRPO code is tested on the CPU only and has trained nothing ([reports/M7_code.md](../reports/M7_code.md)) |
 | `src/ctirl/rsi/` | Empty package |
 | `scripts/` | Download, dedup, pool, freeze, evaluation and M5 scripts |
-| `tests/` | 488 tests pass (`.venv/bin/python -m pytest -q`) |
+| `tests/` | 517 tests pass (`.venv/bin/python -m pytest -q`) |
 | `data/manifests/` | Hash manifests and count files (committed) |
 | `data/PROVENANCE.md` | Pinned versions, URLs and hashes |
 
