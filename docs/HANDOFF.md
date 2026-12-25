@@ -1,15 +1,26 @@
 # Handoff for a new chat (2026-12-25, evening)
 
-Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last rows of `DECISIONS.md` (D84 to D98), `reports/M6.md`, `reports/M7_plan.md`, `reports/M7_code.md`.
+Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last rows of `DECISIONS.md` (D84 to D100), `reports/M6.md`, `reports/M7_plan.md`, `reports/M7_code.md`.
 
 ## Where the project stands
 - **M0 to M4: done.** M4 is frozen (tag `m4-freeze`, on the remote too). The backup of the ID lists is in the `backups` folder of the home directory, on the same disk as the repository.
 - **M5: closed with an exception (D84).** v2.4 **failed the 100-trace audit. Never write that it passed.**
-- **M6: six SFT models are trained and compared; Model A is not settled (D92, D95).** The quote set is more accurate, so it wins under the rule of D87. But its models give far fewer prompts with both right and wrong answers, and for that case the rule says stop and ask. The quote model was then tested at temperature 1.0 and **failed the test (D95)**. The six training runs were checked for the float16 fault and are not affected (D94). Three options were compared on the GRPO prompts, for information only (D96, D98).
-- **M7: the plan is approved (D91). Nothing has been trained.** The real pruning rollouts (D88, D90) have not run, because they need a settled Model A and sampling temperature. The GRPO code is written and tested on the CPU by another chat (`reports/M7_code.md`); its GPU checks have not run.
+- **M6: Model A is the v2.4 model with seed 42 (owner, D99).** GRPO training samples at temperature 0.6 in all arms. The quote set is more accurate but gives fewer prompts with both right and wrong answers, and the quote model **failed the test at temperature 1.0 (D95)**; no exception was made. The costs of v2.4 are in D99. Its false relations concern parent and child IDs, which arm C rewards, so **false relations are reported per arm.**
+- **M7: the plan is approved (D91, D99). Nothing has been trained.** The GRPO code is tested on the CPU (`reports/M7_code.md`); its GPU checks have not run. The pruning rollouts: see "Pruning rollouts" below.
+
+## Pruning rollouts (D99, D100)
+- **Running since 18:39 on 2026-12-25.** The computer is switched off at 20:10; the job is stopped at 19:55 if it is not finished. How many blocks are saved: `ls outputs/m7/prune/chunks | wc -l`.
+- **Start or resume, the same command:** `cd` to the repository, check that no other GPU job runs, then
+  `nohup setsid bash scripts/m7_prune.sh >> logs/m7_prune.log 2>&1 &`
+- It takes the 5,987 prompts of at most 1,536 tokens, 8 new answers each (seed 1000), in 12 blocks of up to 500, about 3.5 minutes per block. Saved blocks are in `outputs/m7/prune/chunks` and are not made again. The log ends with "DONE".
+- **Next step after "DONE", CPU:** the checks of the plan, section 3:
+  `scripts/m7_control_r.py outputs/m7/prune/grpo-train.jsonl --pool grpo --cut-tokens 1024` (both versions of R, and which one the rule picks) and
+  `scripts/m7_advantages.py outputs/m7/prune/grpo-train.jsonl --gold-field gold --where mode=sampled --cut-tokens 1024` (row "not always exact": B'' against C). `scripts/m7_pool.py outputs/m7/prune --model-a <decision>` makes the same checks, but needs the owner's short row for Model A first.
+  Fill the open cells of the plan, report, stop.
+- **The pool is not to be fixed yet.** That waits for the reviewer's check of `scripts/m7_pool.py` and the owner's go.
 
 ## Waiting for the owner
-1. **Which model becomes Model A, and at which temperature GRPO samples** (`reports/M6.md`, section 8, with a table and a recommendation that decides nothing). SFT-choice has been used twice. A third use needs the owner's word again.
+1. The short approval rows in the fixed form that the M7 scripts accept (`reports/M7_code.md`, section 1), first the one for Model A. Only the owner gives them; D99 does not count for the scripts, because it holds reasons. SFT-choice has been used twice. A third use needs the owner's word again.
 2. The go for GRPO training, after M6 is accepted.
 3. Before M10: which examples B2 gets on the holdout (`reports/M7_plan.md`, section 10).
 
@@ -24,16 +35,12 @@ Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last 
 
 The gradients of the float16 check in `outputs/m6/precision` (7.8 GB) can be deleted. `scripts/m6_precision.py` makes them again in about 8 minutes.
 
-## Next work, once Model A and the temperature are settled
-`reports/M7_code.md`, section 1, lists every step, its command and the owner's words that the scripts look for in `DECISIONS.md`. Use one GPU job at a time, and check first that no other job is running.
-1. **Pruning rollouts** (15 to 40 minutes, resumable). The filter leaves out the 13 prompts that are too long:
-   `scripts/run_eval.py --system adapter --adapter outputs/m6/sft/<chosen>/adapter --tasks grpo-train --samples 8 --training-sampling --chunk 500 --prompt-tokens-max 1536 --out outputs/m7/prune`
-2. **Checks of the M7 plan, section 3** (CPU):
-   `scripts/m7_advantages.py outputs/m7/prune/grpo-train.jsonl --gold-field gold --where mode=sampled --cut-tokens 1024` (row "not always exact") and
-   `scripts/m7_control_r.py outputs/m7/prune/grpo-train.jsonl --pool grpo --cut-tokens 1024` (picks the version of control R). `scripts/m7_pool.py` makes the same checks and later freezes the pool.
-3. Fill the open cells of the plan, report and stop. Freezing the pruned pool, the GPU checks and training need the owner's go.
+## Next work
+1. Finish the pruning rollouts and report the checks of section 3 (above).
+2. The reviewer checks `scripts/m7_pool.py`. Then the owner decides on fixing the pool.
+3. `reports/M7_code.md`, section 1, lists every later step, its command and the owner's row that the scripts look for in `DECISIONS.md`. Use one GPU job at a time.
 
-**The sampling of GRPO training has one place: `GRPO_SAMPLING` in `scripts/open_pools.py`.** Pruning (`--training-sampling`) and the M7 scripts read it from there. It says temperature 1.0 since the test of D93 and is not settled. If the owner chooses 0.6, change the value there and in its test (`tests/test_open_pool_eval.py`). If the owner makes an exception for 1.0, `scripts/m7_pool.py` needs a change first: it stops as long as the test of D93 has failed.
+**The sampling of GRPO training has one place: `GRPO_SAMPLING` in `scripts/open_pools.py`** (temperature 0.6, D99). Pruning and the M7 scripts read it from there.
 
 ## Rules that are easy to break
 - Paid calls need approval for each run: provider, model, estimate. None is approved now.
