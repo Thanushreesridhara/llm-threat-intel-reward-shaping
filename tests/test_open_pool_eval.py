@@ -1,0 +1,172 @@
+"""Open pools, SFT-choice exclusion, answer types and the adapter option of run_eval.py. Toy data; no GPU."""
+
+import hashlib
+import json
+import sys
+from pathlib import Path
+
+import pytest
+from toy_stix import OBJECTS
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import open_pools as O  # noqa: E402, N812
+import run_eval as E  # noqa: E402, N812
+
+from ctirl.eval.answer_types import TYPES, answer_type, outcome, shares  # noqa: E402
+from ctirl.rewards.composite import reward_functions  # noqa: E402
+from ctirl.rewards.graph import build_attack_graph  # noqa: E402
+
+GRAPHS = {"attack": build_attack_graph(OBJECTS)}
+
+
+def text_of(i: str) -> str:
+    return f"text of {i}"
+
+
+def make(root: Path, choice=("g1", "a3")) -> Path:
+    """Three open pools and a sealed one, in the layout of data/m4/pools."""
+    def item(i, label, **k):
+        return {"id": i, "label": label, "text_sha256": hashlib.sha256(text_of(i).encode()).hexdigest()} | k
+
+    pools = {
+        "sft": {"nvd": [item("s1", "CWE-79")], "attack": [item("s2", "T1059")]},
+        "validation": {"nvd": [item("v1", "CWE-79", dev="Dev-Select"), item("v2", "CWE-79", dev="Dev-Accept")],
+                       "attack": [item("v3", "T1059", dev="Dev-Select")]},
+        "grpo": {"nvd": [item(f"g{k}", "CWE-79") for k in range(4)],
+                 "attack": [item(f"a{k}", "T1059.001") for k in range(4)]},
+        "holdout": {"nvd": [item("h1", "CWE-79")], "attack": []},
+    }
+    (root / "data/m4/pools").mkdir(parents=True)
+    (root / "data/manifests").mkdir(parents=True)
+    (root / "outputs/m6").mkdir(parents=True)
+    lines = []
+    for name, pool in pools.items():
+        path = root / f"data/m4/pools/{name}.json"
+        path.write_text(json.dumps(pool))
+        lines.append(f"{hashlib.sha256(path.read_bytes()).hexdigest()}  data/m4/pools/{name}.json")
+    (root / "data/manifests/m4_partitions.sha256").write_text("\n".join(lines) + "\n")
+    if choice:
+        (root / "outputs/m6/sft_choice_ids.json").write_text(json.dumps(sorted(choice)))
+        (root / "data/manifests/m6_sft_choice.json").write_text(json.dumps({"ids_sha256": O.id_hash(choice)}))
+    return root
+
+
+def test_the_choice_prompts_are_never_in_the_training_prompts(tmp_path):
+    root = make(tmp_path)
+    ids = {t: {i["id"] for i in O.select(t, root)} for t in ("sft-choice", "grpo-train")}
+    assert ids["sft-choice"] == {"g1", "a3"} and ids["grpo-train"] == {"g0", "g2", "g3", "a0", "a1", "a2"}
+
+
+def test_no_grpo_prompt_without_a_valid_choice_list(tmp_path):
+    root = make(tmp_path, choice=())
+    for task in ("grpo-train", "sft-choice"):
+        with pytest.raises(SystemExit, match="missing"):
+            O.select(task, root)
+    root = make(tmp_path / "b")
+    (root / "outputs/m6/sft_choice_ids.json").write_text(json.dumps(["g1"]))  # one ID taken out by hand
+    with pytest.raises(SystemExit, match="differs from its manifest"):
+        O.select("grpo-train", root)
+
+
+def test_dev_select_leaves_dev_accept_out_and_sealed_pools_are_refused(tmp_path):
+    root = make(tmp_path)
+    assert {i["id"] for i in O.select("dev-select", root)} == {"v1", "v3"}
+    for name in ("holdout", "temporal", "dev-accept", "grpo"):
+        with pytest.raises(ValueError):
+            O.select(name, root)
+    with pytest.raises(ValueError, match="sealed"):
+        O.pool_items("holdout", root)
+
+
+def test_a_changed_pool_file_or_text_is_refused(tmp_path):
+    root = make(tmp_path)
+    texts = {i: text_of(i) for i in ("s1", "s2", "v1", "v2", "v3", *(f"{x}{k}" for x in "ga" for k in range(4)))}
+    rows = O.with_text(O.select("sft-choice", root), root, raw=lambda: texts)
+    assert {r["id"]: r["text"] for r in rows} == {"g1": "text of g1", "a3": "text of a3"}
+    again = O.with_text(O.select("grpo-train", root), root, raw=lambda: 1 / 0)  # now from the local copy
+    assert again[0]["text"] == text_of(again[0]["id"])
+    cache = root / "outputs/m6/open_pool_texts.json"
+    cache.write_text(cache.read_text().replace("text of g1", "another text"))
+    with pytest.raises(SystemExit, match="text differs"):
+        O.with_text(O.select("sft-choice", root), root, raw=lambda: texts)
+    pool = root / "data/m4/pools/grpo.json"
+    pool.write_text(pool.read_text() + " ")
+    with pytest.raises(SystemExit, match="differs from its manifest"):
+        O.select("grpo-train", root)
+
+
+def says(answer: str) -> str:
+    return f"<think>\nx\n</think>\n\n<answer>{answer}</answer>"
+
+
+@pytest.mark.parametrize("answer,gold,kind,near,bad_id", [
+    ("T1059.001", "T1059.001", "exact", False, False), ("t1059.001", "T1059.001", "exact", False, False),
+    ("T1059", "T1059.001", "parent", False, False), ("T1059.001", "T1059", "child", False, False),
+    ("T1059.003", "T1059.001", "sibling", False, False), ("T1053", "T1059.001", "unrelated", True, False),
+    ("T1547", "T1059.001", "unrelated", False, False), ("T9999", "T1059.001", "invalid", False, True),
+    ("T1562", "T1059.001", "invalid", False, True), ("CWE-79", "T1059.001", "invalid", False, False),
+])
+def test_answer_types(answer, gold, kind, near, bad_id):
+    got = outcome(says(answer), {"family": "attack", "gold": gold}, GRAPHS)
+    assert (got["type"], got["near"], got["invalid_id"], got["format_valid"]) == (kind, near, bad_id, True)
+    # the type is the tier that arm C pays for the same completion
+    paid = reward_functions("ontology", GRAPHS)[1]([says(answer)], gold_id=[gold], family=["attack"])[0]
+    tier = {1.0: "exact", 0.5: "parent", 0.4: "child", 0.15: "sibling", 0.05: "unrelated", 0.0: "unrelated",
+            -0.5: "invalid"}
+    assert tier[paid] == kind
+
+
+def test_a_cut_off_answer_is_no_answer_and_shares_add_up():
+    item = {"family": "attack", "gold": "T1059.001"}
+    texts = ["<think>it is T1059.001", says("T1059.001"), says("T9999"), "<think>x</think> T1059"]
+    got = [outcome(t, item, GRAPHS) for t in texts]
+    assert [g["type"] for g in got] == ["invalid", "exact", "invalid", "parent"]
+    s = shares(got)
+    assert sum(s[t] for t in TYPES) == pytest.approx(1)
+    assert (s["invalid_id_rate"], s["no_answer"], s["format_valid"], s["outputs"]) == (0.25, 0.25, 0.5, 4)
+    with pytest.raises(ValueError, match="gold"):
+        answer_type("T1059", "T1562", "attack", GRAPHS["attack"])
+
+
+def test_run_eval_scores_pool_items_by_exact_match_and_keeps_the_benchmark_scores():
+    item = {"task": "sft-choice", "family": "attack", "gold": "T1059.001"}
+    assert E.judged(item, says("T1059.001"), GRAPHS)[0] == 1.0
+    score, kind = E.judged(item, says("T1059"), GRAPHS)
+    assert score == 0.0 and kind["type"] == "parent"  # partial credit never counts as accuracy
+    assert E.judged({"task": "rcm", "gold": "CWE-79"}, says("CWE-79"), {}) == (1.0, None)
+    rows = [{"family": "attack", "outcome_1024": kind, "outcome_4096": E.judged(item, says("T1059.001"), GRAPHS)[1]}]
+    summary = E.pool_summary(rows)
+    assert summary["attack"]["4096"]["exact"] == 1.0 and summary["all"]["1024"]["parent"] == 1.0
+    assert "cwe" not in summary
+
+
+def test_the_adapter_must_be_the_one_its_run_recorded(tmp_path):
+    folder = tmp_path / "adapter"
+    folder.mkdir()
+    (folder / "adapter_model.safetensors").write_bytes(b"weights")
+    (folder / "adapter_config.json").write_text(json.dumps({"r": 16}))
+    digest = hashlib.sha256(b"weights").hexdigest()
+    assert E.adapter_info(folder) == {"adapter_sha256": digest, "rank": 16}
+    (tmp_path / "runs.jsonl").write_text(json.dumps({"adapter_sha256": digest, "config_hash": "c"}) + "\n")
+    assert E.adapter_info(folder)["training_config"] == "c"
+    (folder / "adapter_model.safetensors").write_bytes(b"other")
+    with pytest.raises(SystemExit, match="not the adapter"):
+        E.adapter_info(folder)
+
+
+@pytest.mark.parametrize("argv", [
+    ["--system", "adapter", "--out", "x"], ["--system", "b1", "--adapter", "a", "--out", "x"],
+    ["--system", "b2", "--tasks", "dev-select", "--out", "x"],
+])
+def test_wrong_options_are_refused(argv, monkeypatch):
+    monkeypatch.setattr(sys, "argv", ["run_eval.py", *argv])
+    with pytest.raises(SystemExit):
+        E.main()
+
+
+def test_real_pools_if_present():
+    if not (ROOT / "data/m4/pools/validation.json").exists():
+        pytest.skip("pools are local")
+    items = O.select("dev-select")
+    assert len(items) == 250 and sum(i["family"] == "cwe" for i in items) == 125

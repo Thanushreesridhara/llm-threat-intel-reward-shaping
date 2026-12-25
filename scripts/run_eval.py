@@ -1,8 +1,13 @@
-"""Generate and score a system on the benchmarks with vLLM.
+"""Generate and score a system on the benchmarks, or on the open pools, with vLLM.
 
 One generation at a 4,096 cap gives both views: the 1,024 view is the first 1,024 tokens of the same output.
 Outputs hold benchmark text, so they stay under outputs/ (not committed). Work is saved in chunks of
 prompts: rerunning the same command skips finished chunks, and a changed configuration is refused.
+
+Open pools (scripts/open_pools.py: dev-select, sft-choice, grpo-train, sft-pool) use the student prompt of SFT and GRPO.
+The 4,096 view decides for every system and the 1,024 view is reported too (D87). Each row also has the answer type.
+A run on open pools only checks the open pool files and never opens the sealed ones; any other run checks every frozen
+file first. A trained model: --system adapter --adapter DIR, on the same 4-bit base, engine settings and sampling as B1.
 """
 
 import argparse
@@ -22,9 +27,13 @@ if shutil.which("cc") is None:
     os.environ.setdefault("CC", str(ROOT / "scripts/zig-cc"))
 os.environ.setdefault("VLLM_USE_FLASHINFER_SAMPLER", "0")
 
+sys.path.insert(0, str(ROOT / "scripts"))
+
+import open_pools  # noqa: E402
 from huggingface_hub import snapshot_download  # noqa: E402
 
 from ctirl.eval import exemplars  # noqa: E402
+from ctirl.eval.answer_types import outcome, shares  # noqa: E402
 from ctirl.eval.score_task import score  # noqa: E402
 from ctirl.eval.tasks import CTIBENCH_TASKS, load  # noqa: E402
 from ctirl.utils.pins import FSEC_ID, FSEC_REVISION, MODEL_ID, MODEL_REVISION  # noqa: E402
@@ -41,10 +50,49 @@ def write_atomically(path: Path, rows: list[dict]) -> None:
     partial.replace(path)
 
 
+def judged(item: dict, completion: str, graphs: dict) -> tuple[float, dict | None]:
+    """The score, and for an open-pool item the answer type and format as well."""
+    if item["task"] not in open_pools.TASKS:
+        return score(item, completion), None
+    found = outcome(completion, item, graphs)
+    return float(found["type"] == "exact"), found
+
+
+def pinned_graphs() -> dict:
+    from m4_counts import ATTACK, CWE_ZIP, RAW
+
+    from ctirl.rewards.cwe import load_cwe_graph
+    from ctirl.rewards.graph import load_attack_graph
+
+    return {"attack": load_attack_graph(RAW / ATTACK["17.1"]), "cwe": load_cwe_graph(CWE_ZIP)}
+
+
+def adapter_info(folder: Path) -> dict:
+    """Hash of the adapter weights, checked against the record of the training run that wrote them."""
+    digest = hashlib.sha256((folder / "adapter_model.safetensors").read_bytes()).hexdigest()
+    settings = json.loads((folder / "adapter_config.json").read_text())
+    runs = folder.parent / "runs.jsonl"
+    if runs.exists():
+        last = json.loads(runs.read_text().splitlines()[-1])
+        if last.get("adapter_sha256") != digest:
+            raise SystemExit(f"ABORT: {folder} is not the adapter that its training run recorded")
+        return {"adapter_sha256": digest, "rank": settings["r"], "training_config": last["config_hash"]}
+    return {"adapter_sha256": digest, "rank": settings["r"]}
+
+
+def pool_summary(rows: list[dict]) -> dict:
+    """Accuracy, answer types, invalid-ID rate and format validity at both token limits, overall and per family."""
+    parts = {"all": rows} | {f: [r for r in rows if r["family"] == f] for f in ("attack", "cwe")}
+    return {name: {str(cap): {k: round(v, 4) for k, v in shares([r[f"outcome_{cap}"] for r in part]).items()}
+                   for cap in (CAP, SHORT_CAP)} for name, part in parts.items() if part}
+
+
 def main() -> int:
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument("--system", required=True, choices=["b1", "b2", "fsec"],
-                   help="fsec = Foundation-Sec-8B-Reasoning, zero-shot, a domain-specialist reference (D46)")
+    p.add_argument("--system", required=True, choices=["b1", "b2", "fsec", "adapter"],
+                   help="fsec = Foundation-Sec-8B-Reasoning, zero-shot, a domain-specialist reference (D46); "
+                        "adapter = the B1 base with a trained LoRA adapter")
+    p.add_argument("--adapter", type=Path, default=None, help="folder of the adapter, for --system adapter")
     p.add_argument("--fsec-quant", choices=["fp8", "bnb4"], default="fp8",
                    help="precision for fsec only: fp8 = vLLM dynamic 8-bit floating point, bnb4 = 4-bit NF4")
     p.add_argument("--tasks", nargs="+", default=[*CTIBENCH_TASKS, "mmlu"])
@@ -65,9 +113,18 @@ def main() -> int:
     p.add_argument("--attention-backend", default=None, help="vLLM attention backend, for example TRITON_ATTN (D59)")
     p.add_argument("--kv-cache-dtype", default=None, help="vLLM KV cache dtype, for example fp8 (D59); default bf16")
     args = p.parse_args()
+    if (args.system == "adapter") != (args.adapter is not None):
+        p.error("--system adapter and --adapter go together")
+    pool_tasks = [t for t in args.tasks if t in open_pools.TASKS]
+    if pool_tasks and args.system in ("b2", "fsec"):
+        p.error("the open pools are for b1 and adapter")
 
-    if subprocess.run([sys.executable, str(ROOT / "scripts/verify_frozen.py")]).returncode:
+    benchmarks = len(pool_tasks) < len(args.tasks)
+    if benchmarks and subprocess.run([sys.executable, str(ROOT / "scripts/verify_frozen.py")]).returncode:
         return 2
+    adapter = adapter_info(args.adapter) if args.adapter else None
+    pools = {t: open_pools.load(t) for t in pool_tasks}  # checks the open pool files, before the model is loaded
+    graphs = pinned_graphs() if pools else {}
     from vllm import LLM, SamplingParams
 
     fsec = args.system == "fsec"
@@ -76,9 +133,15 @@ def main() -> int:
     path = snapshot_download(model_id, revision=revision, local_files_only=True)
     llm = LLM(model=path, quantization=quantization, dtype="bfloat16", max_model_len=args.max_model_len,
               gpu_memory_utilization=args.gpu_mem_util, seed=42,
+              **({"enable_lora": True, "max_lora_rank": adapter["rank"]} if adapter else {}),
               **({"kv_cache_dtype": args.kv_cache_dtype} if args.kv_cache_dtype else {}),
               **({"attention_backend": args.attention_backend} if args.attention_backend else {}))
     tok = llm.get_tokenizer()
+    lora = None
+    if adapter:
+        from vllm.lora.request import LoRARequest
+
+        lora = LoRARequest(adapter["adapter_sha256"][:12], 1, str(args.adapter.resolve()))
 
     precision = ("8-bit fp8 (vLLM dynamic)" if args.fsec_quant == "fp8" else "4-bit bnb") if fsec else "4-bit bnb"
     config = {"system": args.system, "model": f"{model_id}@{revision}", "quantization": precision,
@@ -89,6 +152,10 @@ def main() -> int:
         config["exemplars_sha256"] = exemplars.sha256()
     if args.max_model_len != MAX_MODEL_LEN:  # added only then, so earlier runs still resume
         config["max_model_len"] = args.max_model_len
+    if adapter:
+        config["adapter"] = adapter
+    if pools:
+        config["pool_ids_sha256"] = {t: open_pools.id_hash(i["id"] for i in items) for t, items in pools.items()}
     for key in ("prompt_tokens_max", "prompt_tokens_min", "kv_cache_dtype", "attention_backend"):
         if getattr(args, key) is not None:  # added only when set, so hashes of earlier runs are unchanged
             config[key] = getattr(args, key)
@@ -103,7 +170,7 @@ def main() -> int:
 
     projected = False
     for task in args.tasks:
-        items = load(task)
+        items = pools[task] if task in pools else load(task)
         if args.prompt_tokens_max is not None or args.prompt_tokens_min is not None:
             lengths = [len(tok.encode(tok.apply_chat_template([*shots, {"role": "user", "content": i["prompt"]}],
                                                               tokenize=False, add_generation_prompt=True,
@@ -126,7 +193,7 @@ def main() -> int:
                     rows += [json.loads(line) for line in path_chunk.read_text().splitlines()]
                     continue
                 batch, began = items[start : start + args.chunk], time.time()
-                outputs = llm.generate(prompts[start : start + args.chunk], params)
+                outputs = llm.generate(prompts[start : start + args.chunk], params, lora_request=lora)
                 seconds = time.time() - began
                 done = []
                 for item, output in zip(batch, outputs, strict=True):
@@ -134,11 +201,14 @@ def main() -> int:
                         ids = list(sample.token_ids)
                         short = tok.decode(ids[:SHORT_CAP], skip_special_tokens=True)
                         mid = sample.text if args.cap == CAP else tok.decode(ids[:CAP], skip_special_tokens=True)
+                        (at_1024, kind_1024), (at_4096, kind_4096) = (judged(item, t, graphs) for t in (short, mid))
                         done.append({"id": item["id"], "task": task, "mode": mode, "sample": index, "tokens": len(ids),
-                                     "config_hash": config_hash, "score_1024": score(item, short),
-                                     "score_4096": score(item, mid), "completion": sample.text,
+                                     "config_hash": config_hash, "score_1024": at_1024,
+                                     "score_4096": at_4096, "completion": sample.text,
                                      "seconds": seconds / (len(batch) * len(output.outputs))}
-                                    | ({"score_cap": score(item, sample.text)} if args.cap != CAP else {}))
+                                    | ({"score_cap": judged(item, sample.text, graphs)[0]} if args.cap != CAP else {})
+                                    | ({"family": item["family"], "gold": item["gold"], "finish": sample.finish_reason,
+                                        "outcome_1024": kind_1024, "outcome_4096": kind_4096} if kind_4096 else {}))
                 write_atomically(path_chunk, done)
                 rows += done
                 print(f"CHUNK {task} {mode} {start + len(batch)}/{len(items)} {seconds:.0f}s", flush=True)
@@ -166,6 +236,8 @@ def main() -> int:
         if args.cap != CAP:
             summary |= {"cap": args.cap, "score_cap": round(statistics.mean(r["score_cap"] for r in sampled), 3)}
         print("TASK " + json.dumps(summary), flush=True)
+        if task in pools:
+            print(f"TYPES {task} " + json.dumps(pool_summary(sampled)), flush=True)
     return 0
 
 
