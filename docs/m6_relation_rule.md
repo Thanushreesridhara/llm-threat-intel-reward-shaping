@@ -29,3 +29,9 @@ It is skipped if `not`, `no`, `never`, `nor`, `neither`, `without` or `n't` stan
 **Checks before use.** Tests on made-up sentences. Then N1 is run on the teacher's 16,000 saved replies (arm B), and I read 30 flagged sentences from prompts that no earlier read or audit used. If more than 3 of the 30 are not false claims, N1 is narrowed once, with a new hash, and read again on a new sample. After the six models are scored, I read 30 of their flagged outputs and report how many are really false. That read changes nothing.
 
 **Limits.** The code cannot read every sentence, so the rate is a lower bound. The quote set never states a relation in its reasoning, so its models should be near 0 by construction.
+
+## Amendment 1 (2026-12-25, before any output of a trained model is scored)
+First version: SHA-256 `d3bbceed...` (rule), `3dc94ef0...` (code).
+- **Wrong field, code only.** The reader for the hand read took the answer part of the teacher's replies instead of the think block. It flagged 22 of 16,000 replies. Of the 12 it could show, 11 were false claims and 1 was debatable. Fixed; the rule is not affected.
+- **Negation, rule and code.** On five cases already known from the owner's v6 read (a spent file, so this is in-sample) N1 found three. One miss has no ID next to the word and cannot be judged. The other is "... the text does not state, so the broader X ...": the `not` belongs to the clause before. The skip now applies only if no comma, semicolon or colon stands between the negation and the word.
+- The read of 30 flagged sentences follows on the corrected version, with a new seed.

@@ -34,7 +34,8 @@ def parent_of_nothing(text: str) -> list[dict]:
     for s in R._SENT.split(text):
         for rx in (UP_THEN_ID, ID_THEN_UP):
             for m in rx.finditer(s):
-                if D76._NEG.search(s[max(0, m.start("up") - 30) : m.start("up")]):
+                clause = re.split(r"[,;:]", s[max(0, m.start("up") - 30) : m.start("up")])[-1]  # amendment 1: "does not state it, so the broader X" is a claim
+                if D76._NEG.search(clause):
                     continue
                 i = R.norm_id(m.group("id"))
                 if R.has_children(i) is False:
@@ -79,7 +80,7 @@ def spent_prompts() -> set:
     return m5_v3.excluded({r["id"]: r for r in m5_v3.M.all_rows()})
 
 
-def read(n: int, seed: int = 870101) -> int:
+def read(n: int, seed: int = 870102) -> int:
     import json
     import random
 
@@ -88,9 +89,8 @@ def read(n: int, seed: int = 870101) -> int:
     used, picked, flagged, total = spent_prompts(), [], 0, 0
     for line in (V.OUT / "arm_B.jsonl").read_text().splitlines():
         d = json.loads(line)
-        trace = d.get("trace") or d.get("content") or ""
         total += 1
-        hits = parent_of_nothing(scanned(trace))
+        hits = parent_of_nothing(d.get("reasoning") or "")  # amendment 1: the think block is in this field, `content` has the answer only
         flagged += bool(hits)
         if hits and d["id"] not in used:
             picked.append((d["id"], hits[0]))
