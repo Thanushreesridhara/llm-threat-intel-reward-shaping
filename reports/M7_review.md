@@ -134,3 +134,50 @@ Run with `.venv/bin/python`. All of this uses the CPU only, and no trace or item
 **Reading the correlation:** for two arms with signals of equal size, 0.95 means that about 32% of the signal differs, and 0.998 about 6%. The script also prints the measured share.
 
 `m7_advantages.py` was checked against numbers worked out by hand on made-up rollouts. `m7_power.py` agrees with `crossed_interval` on simulated item tables. The KL, loss, graph, trace and leakage checks were one-off checks and have no script here.
+
+## Recheck of the M7 training code (2026-12-25, evening)
+
+The same reviewer had read the M7 training code at `56a72f9` and given six findings, in the chat only. `5154a5f` contains the fixes. This section checks only those fixes, and what happens after a stop for the log-probability gap.
+
+I ran my earlier failing cases again on the code at `d15176a`; line numbers are for that commit. Of the hashed training code, only `open_pools.py` and `run_eval.py` have changed since `5154a5f` (D100). All checks ran on the CPU; the training loop was tested with a tiny model and a stand-in for the vLLM engine. No M7 run was started, and neither Dev-Accept nor sealed data was opened. All 131 M7 tests pass.
+
+**Result: five of the six findings are fixed, and finding 2 is fixed except for withdrawals. A stop for the log-probability gap does not hold after a restart.** That has to be fixed before the GPU checks, because the fix changes the hashed training code.
+
+| # | Finding in `56a72f9` | Now | Evidence |
+|---|---|---|---|
+| 1 | Arms could be trained under different conditions without M7 stopping | **fixed** | Packages, prompts, R's credit file, Model A, sampling and five code files were changed one at a time after seed 42 of B', C and R. M7 stopped and asked each time and started nothing, also when started by hand. |
+| 2 | The approval check accepted a refusal | **not fully fixed** | Refusals, conditions, quotations and "Owner to decide" are now refused. But a withdrawal counts only in the exact words (`scripts/m7_pool.py:80`). After a valid approval Dnn, a later row with "Dnn is withdrawn, no runs" or "WITHDRAWN: Dnn" is ignored, and the approval still stands. |
+| 3 | The resume test could pass for a run that learned nothing after the resume | **fixed** | Such a run now fails at every drift tried, from 0 to 90%. If two equal runs drift more than 50% apart, the test stops and asks. |
+| 4 | The GPU checks would probably miss an engine with old weights, and nobody judged the loss | **fixed** | The new check fails for an engine that keeps the first weights and for one that gets stuck halfway. The loss is now compared with the one worked out by hand, with a limit. An engine that is one step behind still passes; I consider that harmless. |
+| 5 | An arm with weights that are not finite counted as "moved" | **fixed** | M7 stops and asks, and starting it again does not get past that. |
+| 6 | Some checks were missing when scripts were started by hand | **fixed** | A wrong order, uncommitted code and any seed list other than the plan's two are refused. |
+
+### After a stop for the log-probability gap
+A run stops if the log-probabilities of engine and trainer are more than 0.05 apart on average in a step. In the test, the engine was 0.06 off in one step of arm C, seed 42.
+
+- **`m7_all.py` itself is right:** it stops at once with exit code 3 and does not try again.
+- **A restart goes on without the owner's approval.** The same command resumed the run from its last checkpoint, finished it and went on to the next steps. `m7_grpo.py train` with `--resume` also finished the run.
+- **The stop is easy to miss.** `--status` names only the next step. The resume moves the row with the gap from `metrics.jsonl` to `metrics.redone.jsonl` (`src/ctirl/train/grpo.py:163`).
+- **The GPU checks have the same gap.** A part that stopped is repeated at the next start (`scripts/m7_grpo.py:346`). The checks then passed, and their result did not mention the stop.
+- **A KL error does not even need a restart.** It counts as a crash (`src/ctirl/train/grpo.py:629`). When it appeared once, `m7_all.py` resumed the run by itself.
+
+This matters because `reports/M7_code.md` says to start the same command again after any stop, and because the last checkpoint may already contain steps that were trained with a wrong engine.
+
+`reports/M7_code.md` already lists the restart of a run as open; the owner wants it to need its own approval row. The GPU checks and the KL error are not listed there.
+
+### Side effects of the fixes
+I found no new errors. Two effects are worth knowing:
+- **The resume test can give a false alarm.** The old minimum limit of 10% is gone. If two equal runs are 1% apart, a correct resume that is 4% off now fails (`src/ctirl/train/grpo.py:764`); before, it passed. The values of M6 (6.1% and 6.9%) still pass.
+- **No approval gets past a change of conditions.** After the first run, even a harmless fix in a hashed file blocks M7 until it is reverted.
+
+### To fix before the GPU checks
+1. Save every stop for the log-probability gap in a file, and let `stop_and_ask()` (`scripts/m7_grpo.py:192`) block everything until there is an approval row. Include the GPU checks.
+2. Name the run and the step in that row. Otherwise one approval also covers every later stop in the same run.
+3. Treat a KL error as stop and ask, not as a crash.
+4. Let any later row that says an approval is withdrawn cancel it, whether it gives the number or the words.
+
+### Not covered
+- **What only the GPU can show:** the real log-probability gap, the drift between two equal GRPO runs, memory use and step time.
+- **The finished pruning rollouts (D102),** which came after this recheck. In `scripts/m7_pool.py` I tested the new approval check and the check of the rollout settings: D101 is accepted for Model A, and so are the settings of the rollouts. The script does not check the seed 1000 of D100; seed 42 is accepted too.
+
+These were one-off checks and have no script here.
