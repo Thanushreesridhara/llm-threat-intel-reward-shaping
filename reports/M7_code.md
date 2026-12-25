@@ -25,8 +25,8 @@ A later line with `WITHDRAWN: go for the M7 GRPO runs` takes it back. The M7 scr
 
 | | Step | Needs | Command |
 |---|---|---|---|
-| 1 | Settled in D99. Still to do: change `GRPO_SAMPLING` to temperature 0.6 (another chat does this after this commit), and a row in the fixed form | "Model A is v24_42". D99 itself has reasons in it, so the scripts do not count it | |
-| 2 | Pruning rollouts, GPU | step 1 | `scripts/run_eval.py --system adapter --adapter outputs/m6/sft/<chosen>/adapter --tasks grpo-train --samples 8 --training-sampling --chunk 500 --prompt-tokens-max 1536 --out outputs/m7/prune` |
+| 1 | Settled in D99. `GRPO_SAMPLING` is at temperature 0.6 (D100). Still to do: a row in the fixed form | "Model A is v24_42". D99 itself has reasons in it, so the scripts do not count it | |
+| 2 | Pruning rollouts, GPU | step 1 | `nohup setsid bash scripts/m7_prune.sh >> logs/m7_prune.log 2>&1 &` (new samples, seed 1000, D100; started again, it goes on where it stopped) |
 | 3 | Checks of section 3 of the plan, CPU. Picks the version of R and says whether B'' runs | step 2 | `scripts/m7_pool.py outputs/m7/prune --model-a <decision of step 1>` |
 | 4 | Freeze the pruned prompts and R's file, then commit the manifest | "freeze the pruned GRPO pool" | the same with `--freeze <decision>` |
 | 5 | **Everything else, with two planned stops** | "go for the M7 smoke test and timing run" and "go for the M7 GRPO runs" | `nohup setsid .venv/bin/python -u scripts/m7_all.py --smoke <decision> --train <decision> >> logs/m7_all.log 2>&1 &` |

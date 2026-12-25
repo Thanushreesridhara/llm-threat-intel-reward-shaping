@@ -45,6 +45,7 @@ SAMPLING = {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0}
 CAP, SHORT_CAP = 4096, 1024
 CHUNK = 200
 MAX_MODEL_LEN = 8192
+SEED = 42  # of the sampled answers
 INFORMATION_ONLY = ", information only"
 
 
@@ -122,6 +123,8 @@ def main() -> int:
     p.add_argument("--information-only", action="store_true",
                    help="mark rollouts of an adapter on grpo-train as information for a decision (D96); they can then "
                         "not become the pruned pool")
+    p.add_argument("--sampling-seed", type=int, default=SEED,
+                   help="seed of the sampled answers; another one gives new answers (D100). Sample n uses seed + n")
     args = p.parse_args()
     if (args.system == "adapter") != (args.adapter is not None):
         p.error("--system adapter and --adapter go together")
@@ -170,6 +173,8 @@ def main() -> int:
         config["max_model_len"] = args.max_model_len
     if adapter:
         config["adapter"] = adapter
+    if args.sampling_seed != SEED:  # added only then, so earlier runs still resume
+        config["sampling_seed"] = args.sampling_seed
     if pools:
         config["pool_ids_sha256"] = {t: open_pools.id_hash(i["id"] for i in items) for t, items in pools.items()}
     for key in ("prompt_tokens_max", "prompt_tokens_min", "kv_cache_dtype", "attention_backend"):
@@ -198,7 +203,7 @@ def main() -> int:
             items = random.Random(42).sample(items, min(args.limit, len(items)))
         prompts = [tok.apply_chat_template([*shots, {"role": "user", "content": i["prompt"]}], tokenize=False,
                                            add_generation_prompt=True, enable_thinking=True) for i in items]
-        passes = [("sampled", SamplingParams(**sampling, n=args.samples, max_tokens=args.cap, seed=42))]
+        passes = [("sampled", SamplingParams(**sampling, n=args.samples, max_tokens=args.cap, seed=args.sampling_seed))]
         if args.greedy:
             passes.append(("greedy", SamplingParams(temperature=0.0, max_tokens=args.cap)))
         rows = []

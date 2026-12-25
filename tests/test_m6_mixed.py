@@ -61,7 +61,7 @@ def test_the_temperature_test_reads_the_right_files(right, code, monkeypatch, tm
     for name, warm, mixed in (("v24_42", False, 30), ("quote_42", False, 10), ("quote_42_t1", True, after)):
         folder = tmp_path / "outputs/m6/eval" / name
         folder.mkdir(parents=True)
-        sampling = X.open_pools.GRPO_SAMPLING if warm else X.open_pools.GRPO_SAMPLING | {"temperature": 0.6}
+        sampling = X.TESTED if warm else X.E.SAMPLING
         cfg = {"adapter": name[:5], "sampling": sampling, "config_hash": name}
         (folder / "config.json").write_text(json.dumps(cfg))
         rows = [{"id": f"p{i:03d}", "outcome_4096": o} for i in range(100) for o in answers(3 if i < mixed else 5)]

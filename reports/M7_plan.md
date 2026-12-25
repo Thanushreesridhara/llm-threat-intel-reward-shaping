@@ -1,6 +1,6 @@
 # M7 plan: arms, seeds, tests and GPU time
 
-**Approved by the owner on 2026-12-25, with the changes of D91. Nothing here has run, and GRPO training starts only on the owner's go.** The plan follows the independent review ([M7_review.md](M7_review.md)) and replaces the plan of D73 and D85, which stays in the git history (commit 5f6deeb). Figures marked *open* come from Model A's rollouts (D88), which are not in yet.
+**Approved by the owner on 2026-12-25, with the changes of D91. Nothing here has run, and GRPO training starts only on the owner's go.** The plan follows the independent review ([M7_review.md](M7_review.md)) and replaces the plan of D73 and D85, which stays in the git history (commit 5f6deeb). Figures marked *open* come from the pruning rollouts of Model A (D88, D99).
 
 **What changed against the old plan**
 
@@ -35,10 +35,10 @@ Only the credit for a wrong but valid ID differs. An exact ID earns 1.0 and an i
 - **Clustered.** In C the credits cluster: on some prompts most wrong answers earn something, on others none do. To keep that, a hash of prompt ID and training seed picks another kept prompt of the same family as **donor**. A hash of prompt ID, answer ID and training seed then picks one of the credits that C pays to the donor's wrong valid answers. A prompt can be a donor only if it has such an answer.
 
 ## 2. The same in every arm
-- **Start:** Model A, the seed-42 model of the SFT set chosen under D87. One Model A for all GRPO seeds.
-- **Prompts:** the GRPO pool without the 1,000 SFT-choice prompts and without the 13 prompts over 1,536 tokens. It is pruned once with Model A (8 samples per prompt, only prompts with 8 of 8 right are dropped), then frozen with a hash. **An answer counts as right only if it appears within the first 1,024 tokens, for all arms** (D90). Training stops an answer there. `scripts/open_pools.py` is the only way to these prompts and refuses to give them out without the SFT-choice list.
+- **Start:** Model A, the v2.4 model with seed 42 (owner, D99). It failed its audit and is used under a documented exception (D84). One Model A for all GRPO seeds.
+- **Prompts:** the GRPO pool without the 1,000 SFT-choice prompts and without the 13 prompts over 1,536 tokens. It is pruned once with Model A (8 new samples per prompt, seed 1000, D100; only prompts with 8 of 8 right are dropped), then frozen with a hash. **An answer counts as right only if it appears within the first 1,024 tokens, for all arms** (D90). Training stops an answer there. `scripts/open_pools.py` is the only way to these prompts and refuses to give them out without the SFT-choice list.
 - **Settings:** 500 steps, 8 prompts per step, 6 answers per prompt, learning rate 1e-5, at most 1,024 new tokens, Dr. GRPO loss, no reward scaling, sampling as in the evaluation. No sweep, and no tuning per arm.
-- **Open again: Model A and the sampling temperature of the training** (D95). Training at temperature 1.0 in all arms was tied to a test of the quote model, and the quote model failed it ([M6.md](M6.md), section 7). Until the owner decides, the line above stands as approved in D91. Every evaluation keeps its settings in any case (temperature 0.6), the same for all systems.
+- **Sampling of the training: temperature 0.6 in all arms** (owner, D99), the same as in every evaluation. The test of temperature 1.0 failed ([M6.md](M6.md), section 7), and no exception was made.
 - **beta 0.** No arm is pulled towards the untrained model. The test has three parts, and no run starts before it passes:
   1. every arm's trainer has beta 0 and no reference model;
   2. on a fixed batch the loss and the gradient stay the same when the reference log-probabilities are replaced by wrong ones, and they do change with beta 0.02, so the test is able to fail;
@@ -144,6 +144,7 @@ The same for other spreads between seeds, without shared noise and, in brackets,
 ## 7. Logged per arm
 The log serves the report. It never picks a checkpoint or ends a run.
 - **Answer types:** shares of exact, parent, child, sibling, unrelated and invalid answers, in training and on Dev-Select every 100 steps. This shows whether an arm drifts to parent IDs, which can pay under C and B'' and never under B'.
+- **False relations per arm** (owner, D99): the share of outputs that state a false relation between IDs, for Model A and every arm, by the rule of [m6_relation_rule.md](../docs/m6_relation_rule.md). It is a lower bound, decides nothing, and is reported only after the last training run.
 - Reward terms separately, share of groups without reward variance, mean absolute advantage, gradient norm, answer length, format validity, entropy, 4-gram repetition.
 - The highest- and lowest-paid answers at each checkpoint, some of them read by hand.
 
@@ -170,6 +171,7 @@ The old plan had 213 h for M7.
 
 ## 9. Limits
 - **The holdout is not a clean Phase 2 test.** Phase 2A trains on it, and M10 will have used it. Phase 2 needs another test set, or a part of the holdout reserved before M10.
+- **Model A's false relations concern parent and child IDs, and arm C rewards parent and child IDs** (owner, D99). 14.75% of the outputs of the v2.4 models state a false relation. C could strengthen this habit, or profit from it, more than B' does. The reward reads only the final ID, so training does not correct what the reasoning says. This is why the rate is reported per arm. No claim that the model's explanations are reliable.
 - One Model A: the interval covers GRPO seeds and items, not the spread between SFT runs.
 - R matches C on Model A's answers. The match can drift as the arms train; the logged answer types will show it.
 - Without a KL term a model may drift further from Model A. Format validity and answer length are watched, and Dev-Accept is the gate.
@@ -181,6 +183,8 @@ The old plan had 213 h for M7.
 
 **My readings, to correct if wrong:** the limits for R hold for all ten seeds; a donor needs at least one wrong valid answer; a run with weights that are not finite counts as all wrong; a run's time is taken from the timing run.
 
-**Open now, for the owner:** which model is Model A, and at which temperature training draws its answers (D95). The rollouts for section 3 wait for both. Rollouts of three options exist for information only ([M6.md](M6.md), section 8; D96, D98); they fill no *open* cell of this plan.
+**Settled by the owner on 2026-12-25 (D99):** Model A is the v2.4 model with seed 42, and training samples at 0.6 in all arms.
+
+**Open now:** the results of section 3, then the reviewer's check of `scripts/m7_pool.py` before the pool is fixed. Rollouts of three options exist for information only ([M6.md](M6.md), section 8; D96, D98); they fill no *open* cell of this plan.
 
 **Open, before M10:** B2's three examples show the CTIBench answer format, not the format of the holdout prompts. Either B2 runs on the holdout with these examples, or it gets examples in the right format, written without looking at any test item.

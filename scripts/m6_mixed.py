@@ -5,8 +5,8 @@ so it is not part of the choice rule. Runs no model; prints shares only.
   m6_mixed.py     per prompt of SFT-choice (5 answers): always, sometimes or never right, whether the most frequent
                   answer is right, how many different answers; then quote minus v24, with the interval of the rule
   m6_mixed.py --temperature-test
-                  the test of section 7 of reports/M6.md (D93): the seed-42 models again, sampled as in GRPO training
-                  (temperature 1.0). The rule was committed before the test. Exit code 0: passed, 3: stop and report
+                  the test of section 7 of reports/M6.md (D93): the seed-42 models again, at temperature 1.0.
+                  The rule was committed before the test. Exit code 0: passed, 3: stop and report
   m6_mixed.py --dev-format
                   Dev-Select: how much of the gap between B1 and the quote model is the format of the answer (D93)
 """
@@ -21,11 +21,12 @@ import numpy as np
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 
 import m6_choice as M  # noqa: E402
-import open_pools  # noqa: E402
+import run_eval as E  # noqa: E402, N812
 
 from ctirl.eval.stats import crossed_interval, paired_bootstrap  # noqa: E402
 
 FORMAT_LIMIT = 0.99
+TESTED = E.SAMPLING | {"temperature": 1.0}  # fixed here: training itself samples at 0.6 since D99
 
 COLUMNS = {"accuracy": "accuracy", "always": "always right", "mixed": "mixed", "never": "never right",
            "once": "right at least once", "vote": "most frequent answer right", "different": "different answers"}
@@ -63,7 +64,7 @@ def temperature_test() -> int:
     cfg = {n: json.loads((f / "config.json").read_text()) for n, f in folders.items()}
     for n, c in cfg.items():
         same = cfg[n.split(",")[0] + ", 0.6"]
-        assert c["sampling"] == (open_pools.GRPO_SAMPLING if n.endswith("1.0") else same["sampling"])
+        assert c["sampling"] == (TESTED if n.endswith("1.0") else same["sampling"])
         assert {k: v for k, v in c.items() if k not in ("sampling", "config_hash")} == {k: v for k, v in same.items() if k not in ("sampling", "config_hash")}
     rows = {n: M.read_eval(f, "sft-choice") for n, f in folders.items()}
     t = {n: table(r) for n, r in rows.items()}

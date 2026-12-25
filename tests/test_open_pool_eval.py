@@ -173,9 +173,10 @@ def test_wrong_options_are_refused(argv, monkeypatch):
         E.main()
 
 
-def test_training_differs_from_the_evaluation_in_the_temperature_only():
+def test_training_samples_as_the_evaluation_does():
+    """D91 and D99: temperature 0.6 in all arms."""
     assert E.SAMPLING == {"temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0}
-    assert O.GRPO_SAMPLING == E.SAMPLING | {"temperature": 1.0}
+    assert O.GRPO_SAMPLING == E.SAMPLING
 
 
 @pytest.fixture
@@ -221,6 +222,23 @@ def test_the_sampling_reaches_the_engine_and_the_configuration(flag, want, engin
     assert json.loads((tmp_path / "config.json").read_text())["sampling"] == want
     rows = [json.loads(x) for x in (tmp_path / "grpo-train.jsonl").read_text().splitlines()]
     assert len(rows) == 24 and all(r["score_4096"] == 1.0 for r in rows)
+
+
+def test_the_training_sampling_is_read_from_its_one_place(engine, monkeypatch, tmp_path):
+    """Both settings are equal since D99, so the test above would not notice a flag that does nothing."""
+    monkeypatch.setitem(O.GRPO_SAMPLING, "temperature", 0.9)
+    assert not run(monkeypatch, "--system", "b1", "--training-sampling", "--out", tmp_path)
+    assert [p.temperature for p in engine] == [0.9]
+
+
+def test_another_seed_gives_new_answers_and_is_recorded(engine, monkeypatch, tmp_path):
+    """D100. Without the option nothing changes, so earlier runs still resume; a folder never mixes two seeds."""
+    assert not run(monkeypatch, "--system", "b1", "--out", tmp_path / "old")
+    assert not run(monkeypatch, "--system", "b1", "--sampling-seed", 1000, "--out", tmp_path / "new")
+    assert [p.seed for p in engine] == [42, 1000]
+    old, new = (json.loads((tmp_path / f / "config.json").read_text()) for f in ("old", "new"))
+    assert "sampling_seed" not in old and new["sampling_seed"] == 1000 and old["config_hash"] != new["config_hash"]
+    assert run(monkeypatch, "--system", "b1", "--out", tmp_path / "new") == 2
 
 
 def test_rollouts_for_information_are_refused_as_the_pruned_pool(engine, monkeypatch, tmp_path):
