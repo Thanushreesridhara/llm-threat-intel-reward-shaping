@@ -21,7 +21,7 @@ The research reasoning stays in its own documents. Read them for the why:
 | M3 | Evaluation harness, baselines B1 and B2, reference model | done ([reports/M3.md](../reports/M3.md)) |
 | M4 | Data layer, dedup, five pools, freeze | done, frozen, tag `m4-freeze` ([reports/M4.md](../reports/M4.md)) |
 | M5 | Teacher traces | closed with an exception: the set for SFT is v2.4, frozen although it **failed** the 100-trace audit (D84, [reports/M5_v2.md](../reports/M5_v2.md)). Earlier: pilot ([reports/M5_pilot.md](../reports/M5_pilot.md)), arm B run ([reports/M5_full.md](../reports/M5_full.md)), v1 ([reports/M5_freeze.md](../reports/M5_freeze.md)) |
-| M6 | Model A (supervised fine-tuning) | six models trained and compared; the choice of Model A waits for the owner (D92, D95, D98) |
+| M6 | Model A (supervised fine-tuning) | done; Model A is the v2.4 model with seed 42 (D99) |
 | M7 | Control arms B' and B'' (GRPO) | **planned** |
 | M8 | Model C (GRPO with the ontology reward) | **planned** |
 | M9 | Ablations C1 and C2 | **planned** |
@@ -47,7 +47,7 @@ flowchart TD
     SRC["Sources<br/>ATT&CK v17.1 STIX, CWE 4.17, NVD snapshot"] --> DEDUP["Dedup gate<br/>stage 1 keys, stage 2a MinHash, stage 2b embeddings at 0.85"]
     DEDUP --> POOLS["Five frozen pools (M4)<br/>holdout, temporal, validation, SFT, GRPO"]
     POOLS -->|"SFT pool, 2,000 prompts"| TEACH["Teacher traces (M5)<br/>cascade in section 8"]
-    TEACH -->|"kept traces"| SFT["Model A: supervised fine-tuning (M6, choice open)"]
+    TEACH -->|"kept traces"| SFT["Model A: supervised fine-tuning (M6, v2.4, seed 42)"]
     SFT --> PRUNE["Hardness pruning of the GRPO pool<br/>with Model A (start of M7, planned)"]
     POOLS -->|"GRPO pool, 7,000 raw items"| PRUNE
     PRUNE --> GRPO["Dr. GRPO from Model A (planned)<br/>B', C and control R, plus C1 and C2"]
@@ -79,7 +79,7 @@ Notes on the diagram:
 | `src/ctirl/train/` | SFT (`sft.py`) and GRPO (`grpo.py`). The GRPO code is tested on the CPU only and has trained nothing ([reports/M7_code.md](../reports/M7_code.md)) |
 | `src/ctirl/rsi/` | Empty package |
 | `scripts/` | Download, dedup, pool, freeze, evaluation and M5 scripts |
-| `tests/` | 528 tests pass (`.venv/bin/python -m pytest -q`) |
+| `tests/` | 568 tests pass (`.venv/bin/python -m pytest -q`) |
 | `data/manifests/` | Hash manifests and count files (committed) |
 | `data/PROVENANCE.md` | Pinned versions, URLs and hashes |
 

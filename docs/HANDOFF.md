@@ -1,22 +1,19 @@
 # Handoff for a new chat (2026-12-25, evening)
 
-Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last rows of `DECISIONS.md` (D84 to D101), `reports/M6.md`, `reports/M7_plan.md`, `reports/M7_code.md`.
+Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last rows of `DECISIONS.md` (D84 to D102), `reports/M6.md`, `reports/M7_plan.md`, `reports/M7_code.md`.
 
 ## Where the project stands
 - **M0 to M4: done.** M4 is frozen (tag `m4-freeze`, on the remote too). The backup of the ID lists is in the `backups` folder of the home directory, on the same disk as the repository.
 - **M5: closed with an exception (D84).** v2.4 **failed the 100-trace audit. Never write that it passed.**
 - **M6: Model A is the v2.4 model with seed 42 (owner, D99).** GRPO training samples at temperature 0.6 in all arms. The quote set is more accurate but gives fewer prompts with both right and wrong answers, and the quote model **failed the test at temperature 1.0 (D95)**; no exception was made. The costs of v2.4 are in D99. Its false relations concern parent and child IDs, which arm C rewards, so **false relations are reported per arm.**
-- **M7: the plan is approved (D91, D99). Nothing has been trained.** The GRPO code is tested on the CPU (`reports/M7_code.md`); its GPU checks have not run. The pruning rollouts: see "Pruning rollouts" below.
+- **M7: the plan is approved (D91, D99). Nothing has been trained.** The GRPO code is tested on the CPU (`reports/M7_code.md`); its GPU checks have not run. The pruning rollouts are done and pass the checks of the plan (D102). The pool is not fixed.
 
 ## Pruning rollouts (D99, D100)
-- **Running since 18:39 on 2026-12-25.** The computer is switched off at 20:10; the job is stopped at 19:55 if it is not finished. How many blocks are saved: `ls outputs/m7/prune/chunks | wc -l`.
-- **Start or resume, the same command:** `cd` to the repository, check that no other GPU job runs, then
+- **Done: all 12 of 12 blocks are saved** (5,987 prompts x 8 answers, finished at 19:22 on 2026-12-25). `outputs/m7/prune/grpo-train.jsonl`, SHA-256 `b5fdd2a5…`, only on this disk.
+- **Nothing is left to resume.** If the file were lost, this command makes the rollouts again, and after a stop it goes on from the saved blocks. If the file is there, it does nothing:
   `nohup setsid bash scripts/m7_prune.sh >> logs/m7_prune.log 2>&1 &`
-- It takes the 5,987 prompts of at most 1,536 tokens, 8 new answers each (seed 1000), in 12 blocks of up to 500, about 3.5 minutes per block. Saved blocks are in `outputs/m7/prune/chunks` and are not made again. The log ends with "DONE".
-- **Next step after "DONE", CPU:** the checks of the plan, section 3:
-  `scripts/m7_control_r.py outputs/m7/prune/grpo-train.jsonl --pool grpo --cut-tokens 1024` (both versions of R, and which one the rule picks) and
-  `scripts/m7_advantages.py outputs/m7/prune/grpo-train.jsonl --gold-field gold --where mode=sampled --cut-tokens 1024` (row "not always exact": B'' against C). `scripts/m7_pool.py outputs/m7/prune --model-a <decision>` makes the same checks; the decision is D101, the owner's short row for Model A.
-  Fill the open cells of the plan, report, stop.
+- **The checks of the plan, section 3, are done and pass (D102):** 4,308 prompts kept, R in the even version, B'' does not run (0.994). To see them again, CPU, writes nothing: `.venv/bin/python scripts/m7_pool.py outputs/m7/prune --model-a D101`
+- **Next step:** the reviewer's recheck of the M7 code, `scripts/m7_pool.py` included (see "Next work").
 - **The pool is not to be fixed yet.** That waits for the reviewer's check of `scripts/m7_pool.py` and the owner's go.
 
 ## Waiting for the owner
@@ -36,7 +33,7 @@ Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last 
 The gradients of the float16 check in `outputs/m6/precision` (7.8 GB) can be deleted. `scripts/m6_precision.py` makes them again in about 8 minutes.
 
 ## Next work
-1. Finish the pruning rollouts and report the checks of section 3 (above).
+1. Done: the pruning rollouts and the checks of section 3 (D102).
 2. **The reviewer rechecks the M7 code** (`5154a5f`: the six findings of the review of `56a72f9`), `scripts/m7_pool.py` included. No M7 code changes before that.
 3. **Then fix everything together:** what the recheck finds, and the change that the owner has asked for: a stop for the log-probability gap needs its own approval row before the run goes on. Today the same command simply goes on from the last checkpoint. Tests that fail on the old code come first.
 4. The owner decides on fixing the pool.

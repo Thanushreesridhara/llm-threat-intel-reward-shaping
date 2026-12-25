@@ -2,7 +2,7 @@
 
 Date: 2026-12-25, third version, after the review of `56a72f9`. **The code for all of M7 is written and tested on the CPU: the GRPO runs, the check after seed 42, the go or no-go on Dev-Accept, and one script that runs everything in order. The GPU was not used, nothing was trained, and no arm has run on a real prompt.** The code follows the approved plan ([M7_plan.md](M7_plan.md), D91).
 
-**It cannot start yet.** The owner has settled Model A (v2.4, seed 42) and the training temperature (0.6 in all arms), D99. There are no pruning rollouts and no frozen prompts yet, so every script refuses.
+**It cannot start yet.** The owner has settled Model A (v2.4, seed 42) and the training temperature (0.6 in all arms), D99. The pruning rollouts are done and pass the checks (D102). There are no frozen prompts yet, so every script refuses.
 
 **Limitation (owner, D99):** 14.75% of the outputs of Model A state a false relation. These concern parent and child IDs, and arm C rewards parent and child IDs. False relations will therefore be reported per arm.
 

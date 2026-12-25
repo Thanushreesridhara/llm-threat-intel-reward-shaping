@@ -1,6 +1,6 @@
 # M7 plan: arms, seeds, tests and GPU time
 
-**Approved by the owner on 2026-12-25, with the changes of D91. Nothing here has run, and GRPO training starts only on the owner's go.** The plan follows the independent review ([M7_review.md](M7_review.md)) and replaces the plan of D73 and D85, which stays in the git history (commit 5f6deeb). Figures marked *open* come from the pruning rollouts of Model A (D88, D99).
+**Approved by the owner on 2026-12-25, with the changes of D91. Only the pruning rollouts have run (D102), and GRPO training starts only on the owner's go.** The plan follows the independent review ([M7_review.md](M7_review.md)) and replaces the plan of D73 and D85, which stays in the git history (commit 5f6deeb). The results of section 3 come from the pruning rollouts of Model A (D99, D102).
 
 **What changed against the old plan**
 
@@ -58,12 +58,23 @@ Answers are cut at 1,024 tokens. Groups of 6 use the total reward and the mean o
 
 | Check | Rule | Result |
 |---|---|---|
-| Prompts kept | below 3,000: stop and ask | *open* |
-| Limits for R, both versions | for each of the ten seeds, the share of wrong valid answers with credit is within 3 points of C, and the mean credit within 10% | *open* |
-| Which version of R | of the versions within the limits, the one whose share of groups without reward variance is closer to C's (mean over the ten seeds); if neither is within the limits: stop and ask | *open* |
-| B'' | runs only if its advantages correlate with those of C below 0.95 (`scripts/m7_advantages.py`) | *open* |
+| Prompts kept | below 3,000: stop and ask | **4,308 of 5,987, passed** (ATT&CK 2,467, CWE 1,841) |
+| Limits for R, both versions | for each of the ten seeds, the share of wrong valid answers with credit is within 3 points of C, and the mean credit within 10% | **even: allowed** (worst seed 1.4 points, 3.2%); **clustered: not allowed** (4.3 points, 15.8%) |
+| Which version of R | of the versions within the limits, the one whose share of groups without reward variance is closer to C's (mean over the ten seeds); if neither is within the limits: stop and ask | **even** |
+| B'' | runs only if its advantages correlate with those of C below 0.95 (`scripts/m7_advantages.py`) | **0.994, so B'' does not run** |
 
 The limits are checked for all ten seeds, because the number of seeds is decided later.
+
+**Both versions of R against C** on the 4,308 kept prompts (D102). For R: mean of the ten seeds, lowest and highest in brackets.
+
+| | C | R even | R clustered | B' |
+|---|---|---|---|---|
+| Wrong valid answers with credit | 53.9% | 54.1% (53.1 to 55.3) | 57.4% (56.8 to 58.1) | 0% |
+| Mean credit of a wrong valid answer | 0.126 | 0.126 (0.122 to 0.129) | 0.141 (0.137 to 0.146) | 0 |
+| Groups of 6 without reward variance | 26.9% | 17.0% (16.4 to 17.4) | 35.2% (34.9 to 35.6) | 43.3% |
+| Mean size of the advantage | 0.187 | 0.217 (0.216 to 0.219) | 0.191 (0.190 to 0.192) | 0.201 |
+
+**R even matches C in how often and how much it pays, but not in how many groups get a signal:** 9.9 points fewer groups are without variance. The clustered version is closer there (8.3 points), but it is outside both limits, so the rule does not consider it. What this means for C against R is said below the trial.
 
 **What 0.95 means.** For two arms with signals of equal size, about 32% of the signal still differs at a correlation of 0.95. On the teacher's answers (a proxy, prompts with 8 of 8 right left out) the correlation is 0.997 and 8% differs.
 
@@ -186,7 +197,7 @@ The old plan had 213 h for M7.
 
 **Settled by the owner on 2026-12-25 (D99):** Model A is the v2.4 model with seed 42, and training samples at 0.6 in all arms.
 
-**Open now:** the results of section 3, then the reviewer's check of `scripts/m7_pool.py` before the pool is fixed. Rollouts of three options exist for information only ([M6.md](M6.md), section 8; D96, D98); they fill no *open* cell of this plan.
+**Open now:** the reviewer's check of `scripts/m7_pool.py` before the pool is fixed. Rollouts of three options exist for information only ([M6.md](M6.md), section 8; D96, D98); they fill no *open* cell of this plan.
 
 **Open, before M10:** a separate script for the false relations per arm (section 7). It stays outside the hashed training code, so adding it does not stop M7.
 
