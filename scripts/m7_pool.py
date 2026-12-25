@@ -3,10 +3,10 @@
 reports/M7_plan.md). Runs no model.
 
   m7_pool.py ROLLOUT_DIR                 the checks of section 3 on the rollouts; writes nothing
-  m7_pool.py ROLLOUT_DIR --freeze D99    the same, then writes the files below; needs a committed owner decision that says
-                                         "freeze the pruned GRPO pool"
-  --model-a D98                          names Model A when the choice of D87 was not clear: a committed owner decision that says
-                                         "Model A is quote_42" (the name of a folder in outputs/m6/sft)
+  m7_pool.py ROLLOUT_DIR --freeze DNN    the same, then writes the files below; needs the committed row
+                                         | DNN | APPROVED: freeze the pruned GRPO pool | Owner |
+  --model-a DNN                          names Model A when the choice of D87 was not clear; needs the committed row
+                                         | DNN | APPROVED: Model A is quote_42 | Owner |   (a folder in outputs/m6/sft)
 
 ROLLOUT_DIR is the --out folder of: run_eval.py --system adapter --adapter MODEL_A --tasks grpo-train --samples 8 --training-sampling,
 with or without --prompt-tokens-max 1536. Model A has to answer as in training (GRPO_SAMPLING in scripts/open_pools.py). As long as that
@@ -23,6 +23,7 @@ first 1,024 tokens (D90, D91). The exit code is 3, stop and ask, if fewer than 3
 
 import argparse
 import json
+import re
 import subprocess
 import sys
 from datetime import date
@@ -46,6 +47,7 @@ ROOT = Path(__file__).resolve().parents[1]
 POOL, CONTROL, MANIFEST = "outputs/m7/grpo_pool.json", "outputs/m7/control_r.json", "data/manifests/m7_grpo_pool.json"
 RULES = ("scripts/m7_pool.py", "scripts/m7_control_r.py", "scripts/m7_advantages.py")
 GO_FREEZE = "freeze the pruned GRPO pool"
+WATCHED = ("src", "uv.lock", "scripts/m7_*", "scripts/run_eval.py", "scripts/open_pools.py", "scripts/m4_counts.py", "docs/m7_*")  # nothing starts while one of them is changed and not committed
 SAMPLES, MIN_KEPT, LONG_PROMPTS, SHALLOW_LIMIT = 8, 3000, 13, 0.95
 MAX_NEW, MAX_PROMPT = G.SETTINGS["trainer"]["max_completion_length"], G.SETTINGS["max_prompt"]
 
@@ -59,13 +61,38 @@ def committed(relative: str, root: Path = ROOT) -> str | None:
     return None if shown.returncode else shown.stdout
 
 
+def row_of_approval(words: str, number: str = "Dnn") -> str:
+    return f"| {number} | APPROVED: {words} | Owner |"
+
+
+def standing(words: str, root: Path = ROOT) -> set[str]:
+    """The numbers of the committed decisions that approve exactly `words` and still stand.
+
+    A row counts only if it is row_of_approval() and nothing else, character for character. So a negation, a quotation, a longer text or
+    "Owner to decide" is no approval, and neither is an example in a code block or a comment, or a number that two rows share. A later line
+    with "WITHDRAWN: <words>" takes the approval back, in whatever form it is written.
+    """
+    lines, found, block, comment = (committed("DECISIONS.md", root) or "").splitlines(), set(), False, False
+    numbers = [m[1] for x in lines if (m := re.match(r"\W*(D\d+)\W*\|", x))]
+    for line in lines:
+        block ^= line.lstrip(" >").startswith(("```", "~~~"))
+        comment = "<!--" in line or comment
+        if f"withdrawn: {words}".lower() in " ".join(re.sub(r"[*`~'\"]", "", line).lower().split()):
+            found.clear()
+        elif not block and not comment and (m := re.match(r"\| (D\d+) \|", line)) and line == row_of_approval(words, m[1]):
+            found.add(m[1])
+        comment = comment and "-->" not in line
+    return {n for n in found if numbers.count(n) == 1}
+
+
 def approved(decision: str | None, words: str, root: Path = ROOT) -> bool:
-    """Is there a committed row of this decision in DECISIONS.md that says `words` and is the owner's?"""
-    for line in (committed("DECISIONS.md", root) or "").splitlines():
-        if decision and line.startswith(f"| {decision} |") and words in line:
-            if line.rstrip().rstrip("|").rsplit("|", 1)[-1].strip().startswith(("Owner", "Project owner")):
-                return True
-    return False
+    return decision in standing(words, root)
+
+
+def changed(paths: tuple = WATCHED, root: Path = ROOT) -> list[str]:
+    """Files that differ from the last commit. Without a lock, so that it never gets in the way of a commit from another window."""
+    command = ["git", "--no-optional-locks", "status", "--porcelain", "--", *paths]
+    return [x[3:] for x in subprocess.run(command, cwd=root, capture_output=True, text=True, check=True).stdout.splitlines()]
 
 
 # --- input ------------------------------------------------------------------------------------------------------------
@@ -83,8 +110,8 @@ def model_a(decision: str | None = None, root: Path = ROOT) -> tuple[str, str]:
     else:
         names = [f"{choice['winner']}_42"] if choice.get("winner") and choice.get("clear") else []
     if len(names) != 1:
-        raise SystemExit("ABORT: there is no Model A. If the choice of D87 is missing or not clear, --model-a has to give a committed owner "
-                         "decision that names one model, for example 'Model A is quote_42'")
+        raise SystemExit("ABORT: there is no Model A. If the choice of D87 is missing or not clear, --model-a has to give a committed row of "
+                         f"DECISIONS.md that names one model in exactly this form: {row_of_approval('Model A is quote_42')}")
     folder = f"outputs/m6/sft/{names[0]}/adapter"
     return folder, adapter_info(root / folder)["adapter_sha256"]
 
@@ -273,10 +300,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--model-a", metavar="DECISION")
     a = p.parse_args(argv)
     if a.freeze and not approved(a.freeze, GO_FREEZE, ROOT):
-        print(f"ABORT: --freeze needs a committed owner decision that says '{GO_FREEZE}'")
+        print(f"ABORT: --freeze needs a committed row of DECISIONS.md in exactly this form: {row_of_approval(GO_FREEZE)}")
         return 1
-    if a.freeze and subprocess.run(["git", "status", "--porcelain", "src", "scripts/open_pools.py", *RULES], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip():
-        print("ABORT: the code is not committed")
+    if a.freeze and (files := changed(root=ROOT)):
+        print(f"ABORT: not committed: {', '.join(files)}")
         return 1
     if open_pools.GRPO_SAMPLING != SAMPLING and not temperature_test():
         print("ABORT: the test of the training temperature (D93) has not passed: scripts/m6_mixed.py --temperature-test")

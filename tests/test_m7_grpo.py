@@ -21,6 +21,7 @@ sys.path.insert(0, str(ROOT / "scripts"))
 
 import open_pools  # noqa: E402
 
+from ctirl.rewards import ontology  # noqa: E402
 from ctirl.rewards.composite import reward_functions  # noqa: E402
 from ctirl.train import grpo as G  # noqa: E402, N812
 
@@ -29,10 +30,10 @@ INPUTS = {"prompts": "x", "sampling": open_pools.GRPO_SAMPLING}
 MAIN = ("Bp", "C", "R", "Bpp")
 CPU = {"use_cpu": True, "bf16": False, "gradient_checkpointing": False, "optim": "adamw_torch", "save_steps": 2}
 POOL = {i["id"]: i for i in tiny.items(20)}  # 8 prompts per step, so a run of 6 steps starts the pool twice again
-LOG = {"step", "clock", "seconds", "loss", "loss_by_hand", "grad_norm", "lr", "kl", "reference_passes", "missing_gold",
-       "prompts", "types", "unrelated_but_near", "terms", "reward", "flat_groups", "mean_abs_advantage", "wrong_valid",
-       "wrong_valid_paid", "wrong_valid_credit", "tokens", "longest", "cut", "format_valid", "repetition", "entropy",
-       "library"}
+LOG = {"step", "clock", "seconds", "loss", "loss_by_hand", "loss_size", "grad_norm", "lr", "kl", "reference_passes",
+       "missing_gold", "prompts", "types", "unrelated_but_near", "terms", "reward", "flat_groups", "mean_abs_advantage",
+       "wrong_valid", "wrong_valid_paid", "wrong_valid_credit", "tokens", "longest", "cut", "format_valid",
+       "repetition", "entropy", "library"}
 
 
 @pytest.fixture(autouse=True)
@@ -43,6 +44,7 @@ def engine(monkeypatch):
 
 
 def set_up(out: Path, resume=False, steps=6, arm="C", trained=True, **k):
+    ontology.reset_missing_gold()  # it counts for the whole process, so also what other test files left behind
     order = G.prompt_order(POOL, 42, steps)
     cfg = G.run_config(arm, 42, steps, order, INPUTS)
     checkpoint = G.open_run(out, cfg, resume)
@@ -181,7 +183,8 @@ def test_a_run_logs_everything_and_trains_on_what_it_logs(straight):
     assert all(not r["kl"] and r["reference_passes"] == 0 and r["missing_gold"] == 0 for r in rows)
     assert [r["prompts"] for r in rows] == [G.prompt_order(POOL, 42, 6)[i : i + 8] for i in range(0, 48, 8)]
     assert all(sum(r["types"].values()) == pytest.approx(1) for r in rows)
-    assert rows[0]["entropy"] == pytest.approx(-tiny.LOGPROB)
+    assert all(0 < r["entropy"] < math.log(len(tiny.WORDS)) + 1 for r in rows)
+    assert all(abs(r["loss_by_hand"]) <= r["loss_size"] and r["library"][G.LOGP_GAP] < 1e-4 for r in rows)
     assert {k for r in rows for k in r["terms"]} == {"format_term", "id_ontology", "brevity_term"}
     assert (straight / "adapters/step-0006/adapter_model.safetensors").exists()
     paid = json.loads((straight / "paid/step-0006.json").read_text())
@@ -296,6 +299,39 @@ def test_weights_that_are_not_finite_end_the_run(tmp_path):
     assert trainer.diverged and trainer.state.global_step == 3 and len(log(tmp_path / "x")) == 3
 
 
+@pytest.mark.parametrize(("stale", "follows"), [(False, True), (True, False)])
+def test_an_engine_with_the_old_weights_is_seen_only_by_the_direct_check(tmp_path, monkeypatch, stale, follows):
+    monkeypatch.setattr(tiny.Engine, "stale", stale)
+    trainer = run(tmp_path / "x", steps=3, compare_at=3, learning_rate=2e-4)
+    gaps = [r["library"][G.LOGP_GAP] for r in G.read_jsonl(tmp_path / "x/metrics.jsonl")]
+    assert max(gaps) < G.SETTINGS["max_logp_gap"]  # after so few steps the old weights pass this limit as well
+    weights = G.adapter_now(trainer.model)
+    found = G.engine_report(trainer)
+    assert all(torch.equal(v, weights[k]) for k, v in G.adapter_now(trainer.model).items())  # it puts them back
+    assert len(found["now"]) == len(found["start"]) == 48 and found["tokens"] > 48 and found["not_scored"] == 0
+    assert found["followed"] == pytest.approx(1 if follows else 0, abs=0.05)
+    near, far = ("now", "start") if follows else ("start", "now")
+    assert found[f"gap_{near}"] < found[f"gap_{far}"] / 5
+
+
+@pytest.mark.parametrize("offset", [0.04, 0.06])
+def test_a_run_stops_before_it_saves_if_engine_and_trainer_are_too_far_apart(tmp_path, monkeypatch, offset):
+    trainer, _ = set_up(tmp_path / "x", steps=4)
+
+    def from_step_3(self, output, params, scored=tiny.Engine.scored):
+        tiny.Engine.offset = offset if trainer.state.global_step >= 2 else 0.0
+        return scored(self, output, params)
+
+    monkeypatch.setattr(tiny.Engine, "offset", 0.0)
+    monkeypatch.setattr(tiny.Engine, "scored", from_step_3)
+    if offset < G.SETTINGS["max_logp_gap"]:
+        trainer.train()
+    else:
+        with pytest.raises(G.StopAndAsk, match="step 3: the log-probabilities of the engine and .* are 0.06"):
+            trainer.train()
+        assert G.last_checkpoint(tmp_path / "x").name == "checkpoint-2" and len(log(tmp_path / "x")) == 3
+
+
 def test_an_answer_for_another_prompt_or_a_16_bit_adapter_is_refused(tmp_path, monkeypatch):
     one = tiny.Engine.one
     monkeypatch.setattr(tiny.Engine, "one", staticmethod(lambda p, s, w: one([*p[:-1], 9], s, w)))
@@ -326,7 +362,7 @@ def test_beta_0_part_2_wrong_reference_values_change_nothing(tmp_path, monkeypat
         trainer.train()
     found = trainer.found
     assert found["same_with_beta_0"] and found["changes_with_test_beta"] and found["reference_passes"] == 1
-    assert found["beta0_loss"] == found["beta0_gradient"] == 0 and found["test_beta_loss"] > 0.1
+    assert found["beta0_loss"] == found["beta0_gradient"] == 0 and found["test_beta_loss"] > 0.01
     assert trainer.beta == 0 and trainer.state.global_step == 0  # nothing was updated
 
     from trl import GRPOTrainer

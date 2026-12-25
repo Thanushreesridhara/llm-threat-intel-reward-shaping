@@ -19,7 +19,6 @@ ANSWERS = {
     "cwe": ("CWE-89", "CWE-74", "CWE-564", "CWE-79", "CWE-200", "CWE-9"),  # C pays 1, 0.5, 0.4, 0.15, 0.05, -0.5
 }
 GOLD = {"attack": "T1059.001", "cwe": "CWE-89"}
-LOGPROB = -0.25  # what the engine reports for every token
 WORDS = ["<pad>", "<eos>", "<unk>", "<think>", "</think>", "<answer>", "</answer>", "attack", "cwe", "text", "because",
          "it", "says", "so", *(f"w{i}" for i in range(40)), *ANSWERS["attack"], *ANSWERS["cwe"]]
 
@@ -34,16 +33,33 @@ def tokenizer():
                                    padding_side="left")
 
 
+def network():
+    from transformers import Qwen3Config, Qwen3ForCausalLM
+
+    return Qwen3ForCausalLM(Qwen3Config(
+        vocab_size=len(WORDS), hidden_size=16, intermediate_size=32, num_hidden_layers=1, num_attention_heads=2,
+        num_key_value_heads=1, head_dim=8, max_position_embeddings=256, pad_token_id=0, eos_token_id=1))
+
+
+def merged(model) -> list:
+    """The weights of the base with the adapter added, under the names of the plain network."""
+    own = dict(model.named_modules())
+    out = []
+    for name, p in model.named_parameters():
+        if "lora_" not in name:
+            layer = own[name.rsplit(".base_layer.", 1)[0]] if ".base_layer." in name else None
+            value = p.detach() + (layer.get_delta_weight("default") if layer else 0)
+            out.append((name.removeprefix("base_model.model.").replace(".base_layer", ""), value.detach()))
+    return out
+
+
 def model(trained: bool = True):
     """A new random model with a LoRA adapter; `trained` gives the adapter values that are not zero, like Model A."""
     import torch
     from peft import LoraConfig, get_peft_model
-    from transformers import Qwen3Config, Qwen3ForCausalLM
 
     torch.manual_seed(0)
-    base = Qwen3ForCausalLM(Qwen3Config(
-        vocab_size=len(WORDS), hidden_size=16, intermediate_size=32, num_hidden_layers=1, num_attention_heads=2,
-        num_key_value_heads=1, head_dim=8, max_position_embeddings=256, pad_token_id=0, eos_token_id=1))
+    base = network()
     out = get_peft_model(base, LoraConfig(r=2, lora_alpha=4, target_modules=["q_proj", "v_proj"],
                                           task_type="CAUSAL_LM"))
     if trained:
@@ -86,12 +102,20 @@ def evaluate(adapter: Path, out: Path, task: str, samples: int, pool: list[dict]
 
 
 class Engine:
-    """Stands in for vllm.LLM. The answer depends only on the prompt, the seed of the request and the synced weights."""
+    """Stands in for vllm.LLM. The answer depends only on the prompt, the seed of the request and the synced weights.
+    The log-probabilities are real: the engine scores its answers with the weights that it was given.
 
-    made = []
+    Two faults: `stale` keeps the first weights for ever; `offset` is added to every log-probability.
+    """
+
+    made, stale, offset = [], False, 0.0
 
     def __init__(self, **kwargs):
+        import torch
+
         self.kwargs, self.weights, self.calls, self.sampling = kwargs, {}, [], set()
+        with torch.random.fork_rng(devices=[]):
+            self.network = network().eval()
         loader = SimpleNamespace(load_weights=self.load)
         runner = SimpleNamespace(model=loader)
         worker = SimpleNamespace(model_runner=runner)
@@ -100,8 +124,11 @@ class Engine:
         Engine.made.append(self)
 
     def load(self, weights):
+        own = self.network.state_dict()
         for name, tensor in weights:
-            self.weights[name] = float(tensor.detach().double().sum())
+            if not (Engine.stale and name in self.weights):
+                self.weights[name] = float(tensor.detach().double().sum())
+                own[name].copy_(tensor)
 
     def reset_prefix_cache(self):
         pass
@@ -111,7 +138,19 @@ class Engine:
         self.calls.append([p.seed for p in params])
         self.sampling |= {(p.temperature, p.top_p, p.top_k, p.min_p) for p in params}
         state = sum(self.weights.values())
-        return [self.one(p["prompt_token_ids"], s, state) for p, s in zip(prompts, params, strict=True)]
+        return [self.scored(self.one(p["prompt_token_ids"], s, state), s) for p, s in zip(prompts, params, strict=True)]
+
+    def scored(self, output, params):
+        import torch
+
+        done, prompt = output.outputs[0], output.prompt_token_ids
+        with torch.no_grad():
+            logits = self.network(torch.tensor([[*prompt, *done.token_ids]])).logits[0, len(prompt) - 1 : -1]
+        logps = (logits / params.temperature).log_softmax(-1)
+        values = [float(logps[n, t]) + Engine.offset for n, t in enumerate(done.token_ids)]
+        done.logprobs = [{t: SimpleNamespace(logprob=v, rank=1)} for t, v in zip(done.token_ids, values, strict=True)]
+        done.cumulative_logprob = sum(values)
+        return output
 
     @staticmethod
     def one(prompt: list[int], params, state: float):
@@ -123,9 +162,7 @@ class Engine:
             text = text.replace(" </answer>", "")  # a broken format
         tokens = [WORDS.index(w) for w in text.split()] + [1]
         every = SimpleNamespace(token_ids=[[*range(len(WORDS))]] * len(tokens))
-        done = SimpleNamespace(index=0, token_ids=tokens, text=text, finish_reason="stop", sampling_mask=every,
-                               logprobs=[{t: SimpleNamespace(logprob=LOGPROB, rank=1)} for t in tokens],
-                               cumulative_logprob=LOGPROB * len(tokens))
+        done = SimpleNamespace(index=0, token_ids=tokens, text=text, finish_reason="stop", sampling_mask=every)
         return SimpleNamespace(prompt_token_ids=prompt, outputs=[done])
 
 

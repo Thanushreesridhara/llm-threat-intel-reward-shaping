@@ -14,6 +14,7 @@ os.environ["CUDA_VISIBLE_DEVICES"] = ""  # before m7_grpo keeps a copy of the en
 import numpy as np
 import pytest
 import tiny_grpo as tiny
+import tiny_plan as plan
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -79,14 +80,16 @@ def adapter(folder: Path) -> str:
     return hashlib.sha256(str(folder.parent.name).encode()).hexdigest()
 
 
-def finish(root: Path, name: str, finite: bool = True) -> None:
-    record = {"adapter_sha256": adapter(root / f"outputs/m7/runs/{name}/adapter"), "config_hash": "c", "finite_weights": finite}
-    (root / f"outputs/m7/runs/{name}/runs.jsonl").write_text(json.dumps(record) + "\n")
+def decide(root: Path, *rows: str) -> None:
+    (root / "DECISIONS.md").write_text((root / "DECISIONS.md").read_text() + "".join(r + "\n" for r in rows))
+    git(root, "commit", "-qam", "y")
 
 
-def not_finite(root: Path, name: str) -> None:
+def not_finite(root: Path, name: str, allowed: str = "") -> None:
     log = root / f"outputs/m7/runs/{name}/runs.jsonl"
     log.write_text(log.read_text().replace('"finite_weights": true', '"finite_weights": false'))
+    if allowed:  # the number of the owner's decision to go on
+        decide(root, plan.approval(allowed, X.GO_ON.format(name)))
 
 
 class LLM:
@@ -127,22 +130,30 @@ def world(tmp_path, monkeypatch):
     import ctirl.rewards.graph
 
     git(tmp_path, "init", "-q")
-    source = {"model_a": "outputs/m6/sft/quote_42/adapter", "adapter_sha256": adapter(tmp_path / "outputs/m6/sft/quote_42/adapter")}
-    files = {"DECISIONS.md": f"| D1 | {X.GO_SMOKE} | Owner |\n| D2 | {X.GO_TRAIN} | Owner |\n", A.RULE: "rule",
-             X.SEEDS: json.dumps({"seeds": SEEDS}), P.MANIFEST: json.dumps({"source": source, "shallow": {"runs": True}})}
+    model_a = adapter(tmp_path / "outputs/m6/sft/quote_42/adapter")
+    files = {"DECISIONS.md": f"{plan.approval('D1', X.GO_SMOKE)}\n{plan.approval('D2', X.GO_TRAIN)}\n", A.RULE: "rule", "scripts/open_pools.py": "code",
+             X.SEEDS: json.dumps({"seeds": SEEDS}), P.MANIFEST: json.dumps(plan.manifest(model_a))}
     for name, text in files.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(text)
     git(tmp_path, "add", *files)
     git(tmp_path, "commit", "-qm", "x")
+    for name, value in (("ROOT", tmp_path), ("OUT", tmp_path / "outputs/m7"), ("ALL_SEEDS", tuple(SEEDS))):
+        monkeypatch.setattr(X, name, value)
+    plan.pass_gpu_checks(tmp_path)
     for name in RUNS:
-        finish(tmp_path, name)
+        plan.finish(tmp_path, name, {"adapter_sha256": adapter(tmp_path / f"outputs/m7/runs/{name}/adapter"), "config_hash": "c"})
+    for name, text in {"devselect/model_a/dev-select.jsonl": "{}\n", "moved.json": '{"moved": {"Bp": false, "C": true, "R": false}}'}.items():
+        (tmp_path / "outputs/m7" / name).parent.mkdir(parents=True, exist_ok=True)
+        (tmp_path / "outputs/m7" / name).write_text(text)
     engine = {"vllm": SimpleNamespace(LLM=LLM, SamplingParams=lambda **k: SimpleNamespace(**k)), "vllm.lora": SimpleNamespace(),
               "vllm.lora.request": SimpleNamespace(LoRARequest=lambda name, number, path: path)}
     for name, module in engine.items():
         monkeypatch.setitem(sys.modules, name, module)
     for module, name, value in (
-        (A, "ROOT", tmp_path), (X, "ROOT", tmp_path), (X, "OUT", tmp_path / "outputs/m7"), (X, "FOREIGN", []), (X, "free_gpu", lambda: None),
+        (A, "ROOT", tmp_path), (X, "FOREIGN", []),
+        (X, "CLEAN", {k: v for k, v in X.CLEAN.items() if k not in G.SETTINGS["env"]}),  # other test files import scripts that set some of these
+        (X, "free_gpu", lambda: None),
         (O, "pool_items", lambda pool, root: {"validation": POOL}[pool]), (O, "with_text", lambda items: [i | {"text": i["prompt"]} for i in items]),
         (O, "TASKS", dict(O.TASKS)), (O, "select", O.select), (sys, "argv", sys.argv), (huggingface_hub, "snapshot_download", lambda *a, **k: "model"),
         (ctirl.rewards.cwe, "load_cwe_graph", lambda path: tiny.GRAPHS["cwe"]), (ctirl.rewards.graph, "load_attack_graph", lambda path: tiny.GRAPHS["attack"]),
@@ -190,7 +201,7 @@ def test_every_model_answers_the_dev_accept_items_once_and_only_the_verdict_is_s
 
 def test_a_worse_arm_a_broken_format_or_weights_that_are_not_finite_are_a_no_go(world, capsys):
     LLM.wrong, LLM.broken = {f"C_{s}": 30 for s in SEEDS}, {"C2_42"}
-    not_finite(world, "R_42")
+    not_finite(world, "R_42", allowed="D7")
     assert A.main(["--go", "D2"]) == 3
     shown = capsys.readouterr().out
     for line in ("C2 42: valid format 80.00%, BELOW 95%", "R 42: valid format 0.00%, BELOW 95%", "C: CLEARLY WORSE than Model A",
@@ -208,7 +219,36 @@ def test_a_broken_format_or_weights_that_are_not_finite_in_c1_are_shown_and_the_
         assert f"C1 42: valid format {share}%, reported only" in shown and "GO to M10" in shown
         assert json.loads((world / A.RESULT).read_text())["valid_format"]["C1_42"] == float(share) / 100
         (world / A.RESULT).unlink()  # for a second check, which the real command refuses
-        not_finite(world, "C1_42")
+        not_finite(world, "C1_42", allowed=f"D{share[0]}")
+
+
+def test_weights_that_are_not_finite_keep_dev_accept_closed_until_the_owner_has_decided(world, capsys):
+    not_finite(world, "R_42")
+    assert A.main(["--go", "D2"]) == 3 and not LLM.asked and not (world / A.RESULT).exists()
+    assert "STOP AND ASK: the weights are not finite numbers in R_42" in capsys.readouterr().out
+    decide(world, plan.approval("D7", X.GO_ON.format("C_42")))  # for another run
+    assert A.main(["--go", "D2"]) == 3 and not LLM.asked
+
+
+def test_started_by_hand_it_has_the_checks_of_the_runner(world, capsys, monkeypatch):
+    monkeypatch.setattr(O, "pool_items", lambda *a: pytest.fail("Dev-Accept was opened"))
+
+    def refused(code: int, reason: str) -> None:
+        for more in ([], ["--answer", "C_42"]):
+            assert A.main(["--go", "D2", *more]) == code and reason in capsys.readouterr().out
+
+    (world / "scripts/open_pools.py").write_text("changed")
+    refused(1, "not committed: scripts/open_pools.py")
+    git(world, "checkout", "scripts/open_pools.py")
+    for name, step in (("moved.json", "has an arm moved?"), ("runs/C1_42/devselect.jsonl", "dev-select C1_42")):
+        (world / "outputs/m7" / name).rename(world / "aside")
+        refused(1, f"these steps come first: {step}")
+        (world / "aside").rename(world / "outputs/m7" / name)
+    (world / "outputs/m7/moved.json").write_text('{"moved": {"Bp": false, "C": false, "R": false}}')
+    refused(3, "STOP AND ASK: no arm has moved")
+    (world / "outputs/m7/moved.json").write_text('{"moved": {"C": true}}')
+    decide(world, f"| D9 | WITHDRAWN: {X.GO_TRAIN} | Owner |")
+    refused(1, "committed owner decision")
 
 
 def test_dev_accept_stays_closed_before_the_end_and_without_a_decision(world, capsys, monkeypatch):
@@ -222,14 +262,14 @@ def test_dev_accept_stays_closed_before_the_end_and_without_a_decision(world, ca
     refused(["--go", "D1"], "committed owner decision")
     good = (world / A.RULE).read_text()
     (world / A.RULE).write_text("another rule")
-    refused(["--go", "D2"], "differs from the committed")
+    refused(["--go", "D2"], "docs/m7_accept_rule.md")
     (world / A.RULE).write_text(good)
     (world / X.SEEDS).write_text('{"seeds": [42]}')
     refused(["--go", "D2"], "not decided and committed")
     (world / X.SEEDS).write_text(json.dumps({"seeds": SEEDS}))
     for name in ("Bpp_1337", "C2_42"):
         (world / f"outputs/m7/runs/{name}/runs.jsonl").rename(world / name)
-        refused(["--go", "D2"], f"Missing: {name}")
+        refused(["--go", "D2"], f"these steps come first: train {name}")
         (world / name).rename(world / f"outputs/m7/runs/{name}/runs.jsonl")
     assert not LLM.asked and not (world / A.RESULT).exists()
 

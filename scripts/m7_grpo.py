@@ -1,18 +1,19 @@
 # ruff: noqa: E501
 """The GRPO runs of M7 (reports/M7_plan.md): the GPU checks before training, the runs, and their answers on Dev-Select.
 
-  bash scripts/m7_smoke.sh D98                  the GPU checks and the timing run: every leg below, then the verdict
-  m7_grpo.py smoke LEG --go D98                 one leg: beta0, straight, repeat, resumed, base or timing
+  bash scripts/m7_smoke.sh DNN                  the GPU checks and the timing run: every leg below, then the verdict
+  m7_grpo.py smoke LEG --go DNN                 one leg: beta0, straight, repeat, resumed, engine, base or timing
   m7_grpo.py verdict                            reads the legs and writes the result; no GPU
   m7_grpo.py seeds                              fixes the number of seeds from the timing run, once; no GPU
-  m7_grpo.py train --arm C --seed 42 --go D99   one run in outputs/m7/runs/C_42; --resume continues it after a crash
-  m7_grpo.py devselect --arm C --seed 42 --go D99    Dev-Select answers of the kept checkpoints of a finished run
-  m7_grpo.py devselect --model-a --go D99            Dev-Select answers of Model A, for scripts/m7_moved.py
+  m7_grpo.py train --arm C --seed 42 --go DNN   one run in outputs/m7/runs/C_42; --resume continues it after a crash
+  m7_grpo.py devselect --arm C --seed 42 --go DNN    Dev-Select answers of the kept checkpoints of a finished run
+  m7_grpo.py devselect --model-a --go DNN            Dev-Select answers of Model A, for scripts/m7_moved.py
 
-scripts/m7_all.py calls all of this in the planned order. Arms: Bp (B'), C, R, Bpp (B''), C1, C2. Nothing starts on the GPU without a
-committed owner decision with the words in GO_SMOKE or GO_TRAIN, with changed code, without the frozen prompts (scripts/m7_pool.py), or
-while something else uses the GPU. A run also needs the GPU checks passed for the same code, settings and prompts, the committed number
-of seeds, and the runs that the plan puts first.
+scripts/m7_all.py calls all of this in the planned order. Arms: Bp (B'), C, R, Bpp (B''), C1, C2. Nothing starts on the GPU without the
+owner's approval for GO_SMOKE or GO_TRAIN (standing() in scripts/m7_pool.py has the form), with changed code, without the frozen prompts
+(scripts/m7_pool.py), or while something else uses the GPU. A run also needs the GPU checks passed for the same code, settings and prompts,
+the committed number of seeds, and every step that order() puts first. All this holds in the same way for a step that is started by hand.
+Exit code 0: done. 3: stop and ask the owner. 1: refused or failed.
 Outputs hold answers and prompt IDs, so they stay under outputs/ (not committed). No command prints an accuracy.
 """
 
@@ -24,12 +25,15 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
+from dataclasses import dataclass
 from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 CLEAN = dict(os.environ)  # for the evaluation, which runs in its own process with its own settings
 
+from ctirl.eval.stats import paired_bootstrap  # noqa: E402
 from ctirl.train import grpo as G  # noqa: E402, N812
 
 FOREIGN = G.foreign_switches(CLEAN)
@@ -46,16 +50,20 @@ OUT = ROOT / "outputs/m7"
 SEEDS = "data/manifests/m7_seeds.json"
 GO_SMOKE = "go for the M7 smoke test and timing run"
 GO_TRAIN = "go for the M7 GRPO runs"
+GO_ON = "go on with M7 after weights that are not finite in {}"  # the name of a run, for example C_42
+STOP_AND_ASK, ASK = "STOP AND ASK: ", 3
 ALL_SEEDS = (42, 1337, 80085, 7, 2024, 11, 101, 555, 3407, 9001)
 MAIN = ("Bp", "C", "R")
 HOURS_FOR_TEN, MAX_USED_MIB = 5.0, 2500
 SMOKE_SEED = 990001  # not a training seed
 LEGS = {  # leg: arm, steps of the schedule, last step, checkpoint every
     "straight": ("C", 20, 20, 10), "repeat": ("C", 20, 10, 10), "resumed": ("C", 20, 20, 10),
-    "base": ("C1", 3, 3, 3), "timing": ("C", 500, 45, 25),
+    "engine": ("C", 10, 10, 10), "base": ("C1", 3, 3, 3), "timing": ("C", 500, 45, 25),
 }
+ENGINE_RATE = 2e-4  # learning rate of the leg 'engine', that of SFT. After a few steps at 1e-5 the new weights and the old ones give log-probabilities that differ less than rounding does
+MAX_LOSS_GAP = 0.02  # loss against the one worked out by hand, as a share of its size without the signs of the advantages
 WARM_UP = 5  # steps at the start of the timing run that do not count
-MIN_FORMAT, MAX_LOGP_GAP = 0.90, 0.05  # does the engine use Model A? The gap was 0.013 to 0.021 in the 56 steps of M1
+MIN_FORMAT = 0.90  # does the engine use Model A?
 
 
 class Vram(threading.Thread):
@@ -88,17 +96,22 @@ def free_gpu(wait: int = 20) -> Vram:
 # --- what must hold before a start ------------------------------------------------------------------------------------
 
 
-def changed(*paths: str) -> list[str]:
-    """Files that differ from the last commit. Without a lock, so that it never gets in the way of a commit from another window."""
-    command = ["git", "--no-optional-locks", "status", "--porcelain", "--", *paths]
-    return [x[3:] for x in subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()]
+def refuse(reason: str) -> int:
+    ask = reason.startswith(STOP_AND_ASK)
+    print(reason if ask else f"ABORT: {reason}")
+    return ASK if ask else 1
+
+
+def not_committed() -> str | None:
+    files = P.changed(root=ROOT)
+    return f"the code is not committed: {', '.join(files)}" if files else None
 
 
 def why_not_start(go: str | None, words: str) -> str | None:
     if not P.approved(go, words, ROOT):
-        return f"needs --go with a committed owner decision that says '{words}'"
-    if changed("src", "uv.lock", "scripts/m7_grpo.py", *P.RULES):
-        return "the code is not committed"
+        return f"needs --go with a committed owner decision in exactly this form: {P.row_of_approval(words)}"
+    if reason := not_committed():
+        return reason
     if FOREIGN:
         return f"these environment variables change how the libraries train: {', '.join(FOREIGN)}"
     return None
@@ -118,7 +131,7 @@ def load() -> tuple:
 def inputs(manifest: dict) -> dict:
     """The same for every arm; the file of R is named for all, so that all arms of a seed have one settings hash. The sampling is the one
     setting that Model A's rollouts, this training and every arm share."""
-    return {"prompts": manifest["ids_sha256"], "control_r": manifest["files_sha256"][P.CONTROL], "model_a": manifest["source"]["adapter_sha256"],
+    return {"prompts": manifest["ids_sha256"], "prompt_texts": manifest["source"]["texts_sha256"], "control_r": manifest["files_sha256"][P.CONTROL], "model_a": manifest["source"]["adapter_sha256"],
             "sampling": P.open_pools.GRPO_SAMPLING}
 
 
@@ -137,9 +150,13 @@ def passed(manifest: dict) -> bool:
 
 
 def decided_seeds() -> list[int] | None:
-    """The seeds of the committed file, or None if there is none or it was changed."""
+    """The seeds of the committed file, or None if there is none or it was changed. Only the plan's two lists are taken."""
     text = P.committed(SEEDS, ROOT)
-    return json.loads(text)["seeds"] if text is not None and (ROOT / SEEDS).exists() and (ROOT / SEEDS).read_text() == text else None
+    if text is None or not (ROOT / SEEDS).exists() or (ROOT / SEEDS).read_text() != text:
+        return None
+    if (found := json.loads(text)["seeds"]) not in (list(ALL_SEEDS), list(ALL_SEEDS[:5])):
+        raise SystemExit(f"ABORT: {SEEDS} has other seeds than the plan: it allows the ten seeds or the first five, in their order")
+    return found
 
 
 def all_runs(manifest: dict, seeds: list[int]) -> list[tuple[str, int]]:
@@ -148,30 +165,83 @@ def all_runs(manifest: dict, seeds: list[int]) -> list[tuple[str, int]]:
     return [(arm, seed) for seed in seeds for arm in arms] + [("C1", seeds[0]), ("C2", seeds[0])]
 
 
-def other_code() -> list[str]:
-    """Runs that were started with other code than the present one. The arms can be compared only if all of them train with the same."""
-    now = G.code_hash(ROOT)
-    return sorted(p.parent.name for p in OUT.glob("runs/*/config.json") if read_json(p).get("code") != now)
+CONDITIONS = {"code": "training code", "versions": "packages", "settings": "settings", "prompts": "prompt pool", "prompt_texts": "prompt pool",
+              "control_r": "credit file of R", "model_a": "Model A", "sampling": "sampling", "overrides": "settings"}
 
 
-def why_not_train(arm: str, seed: int, manifest: dict) -> str | None:
-    """The order and the stop rules of section 4 of the plan."""
-    if other := other_code():
-        return f"these runs were started with other code, so the arms could not be compared: {', '.join(other)}. Stop and ask"
+def other_conditions(manifest: dict) -> dict[str, list[str]]:
+    """{run: what differs} for the runs that were made under other conditions than the present ones, from what each run saved."""
+    def flat(cfg: dict) -> dict:
+        return {k: cfg.get(k) for k in ("code", "versions", "settings")} | cfg.get("inputs", {}) | {"overrides": cfg.get("overrides") or {}}
+
+    now = json.loads(json.dumps(flat({"code": G.code_hash(ROOT), "versions": G.versions(), "settings": G.SETTINGS, "inputs": inputs(manifest)})))
+    found = {}
+    for path in sorted(OUT.glob("runs/*/config.json")):
+        then = flat(read_json(path))
+        if wrong := [CONDITIONS.get(k, k) for k in dict.fromkeys([*now, *then]) if k not in now or k not in then or now[k] != then[k]]:
+            found[path.parent.name] = list(dict.fromkeys(wrong))
+    return found
+
+
+def broken_weights() -> list[str]:
+    """Runs whose weights are not finite numbers and for which the owner has not said that M7 goes on."""
+    return [p.parent.name for p in sorted(OUT.glob("runs/*/runs.jsonl"))
+            if any(r.get("finite_weights") is False for r in G.read_jsonl(p)) and not P.standing(GO_ON.format(p.parent.name), ROOT)]
+
+
+def stop_and_ask(manifest: dict) -> str | None:
+    """The reasons for which nothing in M7 goes on before the owner has decided."""
+    if other := other_conditions(manifest):
+        runs = "; ".join(f"{run} ({', '.join(what)})" for run, what in other.items())
+        return f"{STOP_AND_ASK}these runs were made under other conditions than the present ones, so the arms could not be compared: {runs}"
+    if broken := broken_weights():
+        return (f"{STOP_AND_ASK}the weights are not finite numbers in {', '.join(broken)}. M7 goes on only after a committed row in exactly this "
+                f"form: {P.row_of_approval(GO_ON.format(broken[0]))}")
+    if (OUT / "moved.json").exists() and not any(read_json(OUT / "moved.json").get("moved", {}).values()):
+        return f"{STOP_AND_ASK}no arm has moved from Model A"
+    return None
+
+
+@dataclass
+class Planned:
+    name: str
+    kind: str
+    done: Callable[[], bool]
+    arm: str = ""
+    seed: int = 0
+
+
+def order(manifest: dict, seeds: list[int]) -> list[Planned]:
+    """Everything after the GPU checks, in the order of section 4 of the plan. scripts/m7_all.py runs it, and every step that is started by
+    hand has to wait for the ones before it."""
+    def one(arm: str, seed: int) -> list[Planned]:
+        folder = OUT / f"runs/{arm}_{seed}"
+        return [Planned(f"train {arm}_{seed}", "train", lambda: G.finished(folder), arm, seed),
+                Planned(f"dev-select {arm}_{seed}", "devselect", (folder / "devselect.jsonl").exists, arm, seed)]
+
+    first = [(arm, seeds[0]) for arm in MAIN]
+    return [*(x for run in first for x in one(*run)),
+            Planned("dev-select Model A", "model_a", (OUT / "devselect/model_a/dev-select.jsonl").exists),
+            Planned("has an arm moved?", "moved", (OUT / "moved.json").exists),
+            *(x for run in all_runs(manifest, seeds) if run not in first for x in one(*run)),
+            Planned("go or no-go", "accept", (OUT / "accept.json").exists)]
+
+
+def why_not_yet(step: str, manifest: dict) -> str | None:
+    """The stop rules and the order of section 4 of the plan, for the step of this name."""
+    if reason := stop_and_ask(manifest):
+        return reason
     if not passed(manifest):
         return "the GPU checks have not passed for this code, these settings and these prompts (scripts/m7_smoke.sh)"
     if (seeds := decided_seeds()) is None:
         return f"the number of seeds is not decided and committed ({SEEDS})"
-    if arm == "Bpp" and not manifest["shallow"]["runs"]:
-        return f"B'' does not run: its advantages correlate with those of C at {manifest['shallow']['correlation_with_c']}"
-    runs, last = all_runs(manifest, seeds), ("C1", "C2")
-    if (arm, seed) not in runs:
-        return f"seed {seed} is not planned for arm {arm}"
-    before = [(a, s) for a, s in runs if a not in last and (arm in last or seeds.index(s) < seeds.index(seed))]
-    if missing := [f"{a}_{s}" for a, s in before if not G.finished(OUT / f"runs/{a}_{s}")]:
-        return f"these runs come first: {', '.join(missing)}"
-    if before and not any(read_json(OUT / "moved.json").get("moved", {}).values()):
-        return "the check after seed 42 is missing, or no arm has moved: stop and ask (scripts/m7_moved.py)"
+    steps = order(manifest, seeds)
+    if step not in (names := [s.name for s in steps]):
+        shallow = manifest["shallow"]
+        why = "" if shallow["runs"] else f"; B'' does not run, because its advantages correlate with those of C at {shallow['correlation_with_c']}"
+        return f"'{step}' is not planned{why}"
+    if missing := [s.name for s in steps[: names.index(step)] if not s.done()]:
+        return f"these steps come first: {', '.join(missing)}"
     return None
 
 
@@ -203,7 +273,7 @@ def model_a(data: tuple) -> Path:
     return ROOT / data[2]["source"]["model_a"]
 
 
-def run(arm: str, seed: int, steps: int, out: Path, data: tuple, resume: bool = False, stop_at: int | None = None, **overrides) -> dict:
+def run(arm: str, seed: int, steps: int, out: Path, data: tuple, resume: bool = False, stop_at: int | None = None, compare_at: int | None = None, **overrides) -> dict:
     vram = free_gpu()
     cfg, order = config(arm, seed, steps, data)
     checkpoint = G.open_run(out, cfg | {"overrides": overrides}, resume)
@@ -211,7 +281,7 @@ def run(arm: str, seed: int, steps: int, out: Path, data: tuple, resume: bool = 
     model, tokenizer = G.load_model(model_a(data) if cfg["start"] == "model_a" else None, seed)
     import torch
 
-    trainer = build(cfg, order, data, model, tokenizer, out, checkpoint=checkpoint, stop_at=stop_at, **overrides)
+    trainer = build(cfg, order, data, model, tokenizer, out, checkpoint=checkpoint, stop_at=stop_at, compare_at=compare_at, **overrides)
     torch.cuda.reset_peak_memory_stats()
     began = time.time()
     trainer.train(resume_from_checkpoint=str(checkpoint) if checkpoint else None)
@@ -219,20 +289,21 @@ def run(arm: str, seed: int, steps: int, out: Path, data: tuple, resume: bool = 
         "train_seconds": round(time.time() - began, 1), "gpu_start_mib": vram.start_mib, "gpu_peak_device_mib": vram.peak,
         "torch_peak_allocated_mib": torch.cuda.max_memory_allocated() // 1024**2, "torch_peak_reserved_mib": torch.cuda.max_memory_reserved() // 1024**2})
     print("RUN " + json.dumps(record), flush=True)
+    if compare_at:
+        (out / "engine.json").write_text(json.dumps(G.engine_report(trainer)) + "\n")
     return record
 
 
 def train(a) -> int:
     if reason := why_not_start(a.go, GO_TRAIN):
-        print(f"ABORT: {reason}")
-        return 1
+        return refuse(reason)
     data = load()
-    if reason := why_not_train(a.arm, a.seed, data[2]):
-        print(f"ABORT: {reason}")
-        return 1
+    if reason := why_not_yet(f"train {a.arm}_{a.seed}", data[2]):
+        return refuse(reason)
     record = run(a.arm, a.seed, (G.COMMON | G.ARMS[a.arm])["steps"], OUT / f"runs/{a.arm}_{a.seed}", data, a.resume)
     if not record["finite_weights"]:
-        print(f"DIVERGED at step {record['step']}: the weights are no longer finite numbers. The run is finished and counts, with all answers wrong (section 4 of the plan)")
+        print(f"DIVERGED at step {record['step']}: the run ends here and is not repeated")
+        return refuse(stop_and_ask(data[2]) or f"{STOP_AND_ASK}the weights are not finite numbers")
     return 0
 
 
@@ -259,9 +330,10 @@ def beta0(out: Path, data: tuple) -> None:
 
 def smoke(a) -> int:
     if reason := why_not_start(a.go, GO_SMOKE):
-        print(f"ABORT: {reason}")
-        return 1
+        return refuse(reason)
     data = load()
+    if reason := stop_and_ask(data[2]):
+        return refuse(reason)
     folder = smoke_folder(data[2])
     out = folder / a.leg
     if (out / "done").exists():
@@ -282,7 +354,8 @@ def smoke(a) -> int:
                 shutil.copy2(folder / "straight" / name, out / name)
             half = f"checkpoints/checkpoint-{LEGS['repeat'][2]}"
             shutil.copytree(folder / "straight" / half, out / half)
-        run(arm, SMOKE_SEED, steps, out, data, resume=a.leg == "resumed", stop_at=last, save_steps=save)
+        own = {"compare_at": last, "learning_rate": ENGINE_RATE} if a.leg == "engine" else {}
+        run(arm, SMOKE_SEED, steps, out, data, resume=a.leg == "resumed", stop_at=last, save_steps=save, **own)
     (out / "done").touch()
     print(f"DONE {a.leg}")
     return 0
@@ -296,7 +369,10 @@ def judge(folder: Path, start: Path) -> dict:
     resume = G.resume_report(start, folder / "straight", folder / "repeat", folder / "resumed", LEGS["repeat"][2], last)
     logged = [r for rows in legs.values() for r in rows]
     trained = [r for n in ("straight", "timing") for r in legs[n]]
-    gaps = [r["library"]["sampling/sampling_logp_difference/mean"] for r in logged]
+    gaps, limit = [r["library"][G.LOGP_GAP] for r in logged], G.SETTINGS["max_logp_gap"]
+    engine, answers = read_json(folder / "engine/engine.json"), G.SETTINGS["prompts_per_step"] * G.SETTINGS["group"]
+    closer = paired_bootstrap(engine["start"], engine["now"]) if engine["now"] else {"ci_low": 0.0}
+    loss_gaps = [abs(r["loss"] - r["loss_by_hand"]) / r["loss_size"] if r["loss_size"] else 1e6 * abs(r["loss"]) for r in logged]
     part_2 = beta["part_2"]
     checks = {
         "beta 0, part 1: no arm has beta, a reference model or a reference copy": beta["part_1"].keys() == G.ARMS.keys() and not any(beta["part_1"].values()),
@@ -305,12 +381,16 @@ def judge(folder: Path, start: Path) -> dict:
         "beta 0, part 3: no KL value and no reference pass in any logged step": len(legs["straight"]) == last and not any(r["kl"] or r["reference_passes"] for r in logged),
         "exact resume": resume["passed"],
         f"the engine uses Model A: valid format in step 1 at least {MIN_FORMAT:.0%}": min(legs[n][0]["format_valid"] for n in ("straight", "timing")) >= MIN_FORMAT,
-        f"the engine has the trainer's weights: log-probabilities at most {MAX_LOGP_GAP} apart on average": max(gaps) <= MAX_LOGP_GAP,
+        f"the engine's log-probabilities are at most {limit} from the trainer's, on average in every step": all(g <= limit for g in gaps),
+        "the engine follows the training: its log-probabilities match the present adapter clearly better than the starting one":
+            len(engine["now"]) == answers and engine["gap_now"] <= limit and closer["ci_low"] > 0,
+        f"the loss is the one worked out by hand, within {MAX_LOSS_GAP:.0%} of its size in every step": all(g <= MAX_LOSS_GAP for g in loss_gaps),
         "every leg reached its last step with finite weights": all(e["step"] == LEGS[n][2] and e["finite_weights"] for n, e in ends.items()),
         "no gold ID was missing": not any(r["missing_gold"] for r in logged),
     }
     seconds = G.mean_step_seconds(legs["timing"], WARM_UP)
-    return {"passed": all(checks.values()), "checks": checks, "beta_0": beta, "resume": resume, "logp_gap": max(gaps),
+    return {"passed": all(checks.values()), "ask": resume["ask"], "checks": checks, "beta_0": beta, "resume": resume, "logp_gap": max(gaps),
+            "engine": engine | {"closer": closer}, "loss_gap": max(loss_gaps),
             "timing": {"arm": LEGS["timing"][0], "steps": len(legs["timing"]) - WARM_UP, "mean_step_seconds": seconds, "hours_500_steps": 500 * seconds / 3600,
                        "c1_step_seconds": [r["seconds"] for r in legs["base"]], "tokens_per_answer": sum(r["tokens"] for r in trained) / len(trained)},
             "peak_device_mib": {n: e["gpu_peak_device_mib"] for n, e in ends.items()},
@@ -318,6 +398,8 @@ def judge(folder: Path, start: Path) -> dict:
 
 
 def verdict(a) -> int:
+    if reason := not_committed():
+        return refuse(reason)
     data = load()
     folder = smoke_folder(data[2])
     if missing := [n for n in ("beta0", *LEGS) if not (folder / n / "done").exists()]:
@@ -331,19 +413,30 @@ def verdict(a) -> int:
         print(f"      {'ok  ' if ok else 'FAIL'}  resume: {name}")
     t = result["timing"]
     print(f"resume: weights {100 * result['resume']['weights_gap']:.1f}% of the distance trained apart, two equal runs {100 * result['resume']['weights_gap_of_equal_runs']:.1f}%")
+    e, pairs = result["engine"], result["loss_against_hand"]
+    print(f"engine after {LEGS['engine'][2]} training steps: log-probabilities {e['gap_now']:.4f} from the present adapter and {e['gap_start']:.4f} from the starting one, on average over "
+          f"{e['tokens']} tokens; it has gone {100 * e['followed']:.0f}% of the way; excess of the squared distance {e['closer'].get('delta', 0):.2g}, lower end {e['closer']['ci_low']:.2g}")
+    print(f"loss, logged and by hand, steps 1 to {len(pairs)}: {', '.join(f'{x:.3g} {y:.3g}' for x, y in pairs)}; largest gap in any leg {100 * result['loss_gap']:.2f}% of its size")
     print(f"timing: {t['mean_step_seconds']:.1f} s per step over {t['steps']} steps, {t['tokens_per_answer']:.0f} tokens per answer, so 500 steps take {t['hours_500_steps']:.2f} h; "
           f"steps from the base model: {', '.join(f'{s:.0f}' for s in t['c1_step_seconds'])} s")
     print(f"peak GPU memory: {max(result['peak_device_mib'].values())} MiB")
     print("GPU CHECKS " + ("PASSED" if result["passed"] else "FAILED: no run may start") + f" ({folder.relative_to(ROOT)}/result.json)")
+    if result["ask"]:
+        return refuse(f"{STOP_AND_ASK}two equal runs drift {100 * result['resume']['weights_gap_of_equal_runs']:.0f}% of the distance trained apart, the limit is {100 * G.MAX_DRIFT:.0f}%. "
+                      "The resume test cannot tell a wrong resume from this")
     return 0 if result["passed"] else 1
 
 
 def seeds(a) -> int:
     """Section 2 of the plan: ten seeds if a 500-step run takes 5 hours or less, else the first five. Decided once."""
     if (ROOT / SEEDS).exists():
-        print(f"ABORT: {SEEDS} exists; the number of seeds is decided once")
-        return 1
-    result = read_json(smoke_folder(load()[2]) / "result.json")
+        return refuse(f"{SEEDS} exists; the number of seeds is decided once")
+    if reason := not_committed():
+        return refuse(reason)
+    manifest = load()[2]
+    if reason := stop_and_ask(manifest):
+        return refuse(reason)
+    result = read_json(smoke_folder(manifest) / "result.json")
     if not result.get("passed"):
         print("ABORT: the GPU checks have not passed for this code, these settings and these prompts")
         return 1
@@ -379,17 +472,14 @@ def evaluate(command: list[str], log: Path) -> bool:
 def devselect(a) -> int:
     from run_eval import pool_summary
 
-    if reason := why_not_start(a.go, GO_TRAIN):
-        print(f"ABORT: {reason}")
-        return 1
+    manifest = P.load_manifest(ROOT)
+    if reason := why_not_start(a.go, GO_TRAIN) or why_not_yet(f"dev-select {'Model A' if a.model_a else f'{a.arm}_{a.seed}'}", manifest):
+        return refuse(reason)
     if a.model_a:  # ten answers: five of them play the part of a second sample
-        jobs, name = [(model_a((None, None, P.load_manifest(ROOT))), OUT / "devselect/model_a", 10)], "model_a"
+        jobs, name = [(model_a((None, None, manifest)), OUT / "devselect/model_a", 10)], "model_a"
     else:
         name = f"{a.arm}_{a.seed}"
         run_folder = OUT / f"runs/{name}"
-        if not G.finished(run_folder):
-            print(f"ABORT: {name} is not finished")
-            return 1
         jobs = [(p, run_folder / f"devselect/{p.name}", 5) for p in sorted((run_folder / "adapters").glob("step-*")) if not p.name.endswith(".partial")]
     rows = []
     for adapter, out, samples in jobs:
@@ -425,7 +515,10 @@ def main(argv: list[str] | None = None) -> int:
     a = p.parse_args(argv)
     if a.command == "devselect" and a.model_a == (a.arm is not None and a.seed is not None):
         p.error("devselect needs --arm and --seed, or --model-a")
-    return {"smoke": smoke, "verdict": verdict, "seeds": seeds, "train": train, "devselect": devselect}[a.command](a)
+    try:
+        return {"smoke": smoke, "verdict": verdict, "seeds": seeds, "train": train, "devselect": devselect}[a.command](a)
+    except G.StopAndAsk as e:
+        return refuse(f"{STOP_AND_ASK}{e}")
 
 
 if __name__ == "__main__":

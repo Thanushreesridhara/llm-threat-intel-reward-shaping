@@ -25,7 +25,7 @@ import m7_moved as V  # noqa: E402, N812
 G, P = X.G, X.P
 torch.set_num_threads(2)
 ITEMS = tiny.items(40)
-LEGS = {"straight": ("C", 4, 4, 2), "repeat": ("C", 4, 2, 2), "resumed": ("C", 4, 4, 2), "base": ("C1", 1, 1, 1),
+LEGS = {"straight": ("C", 4, 4, 2), "repeat": ("C", 4, 2, 2), "resumed": ("C", 4, 4, 2), "engine": ("C", 3, 3, 3), "base": ("C1", 1, 1, 1),
         "timing": ("C", 500, 7, 25)}
 EVALUATION = f'''
 import sys
@@ -62,9 +62,12 @@ def world(root: Path, shallow: float = 0.99):
     import run_eval
     import trl.generation.vllm_generation as generation
 
+    from ctirl.rewards import ontology
+
+    ontology.reset_missing_gold()  # it counts for the whole process, so also what other test files left behind
     git(root, "init", "-q")
     write(root, "scripts/run_eval.py", EVALUATION)
-    write(root, "DECISIONS.md", f"| D1 | {X.GO_SMOKE} | Owner |\n| D2 | {X.GO_TRAIN} | Owner |\n")
+    write(root, "DECISIONS.md", f"| D1 | APPROVED: {X.GO_SMOKE} | Owner |\n| D2 | APPROVED: {X.GO_TRAIN} | Owner |\n")
     write(root, V.RULE, "rule")
     folder = root / "outputs/m6/sft/quote_42/adapter"
     tiny.model().save_pretrained(str(folder))

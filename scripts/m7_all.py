@@ -2,8 +2,8 @@
 """All GRPO runs of M7 in the order of section 4 of reports/M7_plan.md, one step after the other, each in its own process.
 
   m7_all.py --status                     what is done, what runs or comes next, how many GPU hours are left; starts nothing
-  m7_all.py --smoke D97 --train D98      goes on from there. In the background:
-  nohup setsid .venv/bin/python -u scripts/m7_all.py --smoke D97 --train D98 >> logs/m7_all.log 2>&1 &
+  m7_all.py --smoke DNN --train DNN      goes on from there. In the background:
+  nohup setsid .venv/bin/python -u scripts/m7_all.py --smoke DNN --train DNN >> logs/m7_all.log 2>&1 &
 
   1  the GPU checks and the timing run (scripts/m7_smoke.sh)
   2  the number of seeds                               STOP: commit data/manifests/m7_seeds.json
@@ -15,6 +15,7 @@ Every run is followed by its Dev-Select answers. What is done is read from the f
 of the computer, the same command goes on where things stand. A run that crashes is resumed from its last checkpoint, again and again as
 long as it gets on; if it crashes twice at the same point, this script stops. --smoke and --train are the numbers of the owner's
 decisions. They are handed to the steps: each step checks its own approval and its place in the order, and nothing here can skip that.
+A step that says STOP AND ASK is final, and so is a difference between the present conditions and those of the runs so far.
 While code is not committed or another job uses the GPU, this script waits. Killed on its own, it leaves the running step to finish and
 starts nothing more; to stop both, use the process group that it names in its first line: kill -- -NUMBER.
 Exit code 0: finished, or a planned stop. 3: stop and ask. 1: a step was refused or failed.
@@ -39,9 +40,8 @@ import m7_grpo as X  # noqa: E402, N812
 
 G, P = X.G, X.P
 ROOT = X.ROOT
-CODE = ("src", "uv.lock", "scripts/m7_*", "scripts/run_eval.py", "scripts/open_pools.py", "docs/m7_*")
 EVALUATION_HOURS = 0.05  # one model on 250 items x 5 answers: section 8 of the plan has 10 h for about 200 of them
-ASK = 3
+ASK = X.ASK
 
 
 @dataclass
@@ -71,36 +71,32 @@ def script(name: str, *argv: str) -> list[str]:
     return [sys.executable, "-u", f"scripts/{name}", *argv]
 
 
-def one_run(arm: str, seed: int, go: str) -> Iterator[Step]:
-    name, folder, which = f"{arm}_{seed}", X.OUT / f"runs/{arm}_{seed}", ["--arm", arm, "--seed", str(seed), "--go", go]
-    yield Step(f"train {name}", lambda: G.finished(folder), progress=lambda: last_step(folder),
-               command=lambda: script("m7_grpo.py", "train", *which, *(["--resume"] if (folder / "config.json").exists() else [])))
-    yield Step(f"dev-select {name}", (folder / "devselect.jsonl").exists, progress=lambda: len(list(folder.glob("devselect/*/dev-select.jsonl"))),
-               command=lambda: script("m7_grpo.py", "devselect", *which))
+def as_step(s: X.Planned, go: str) -> Step:
+    folder, which = X.OUT / f"runs/{s.arm}_{s.seed}", ["--arm", s.arm, "--seed", str(s.seed), "--go", go]
+    if s.kind == "train":
+        return Step(s.name, s.done, progress=lambda: last_step(folder),
+                    command=lambda: script("m7_grpo.py", "train", *which, *(["--resume"] if (folder / "config.json").exists() else [])))
+    if s.kind == "devselect":
+        return Step(s.name, s.done, lambda: script("m7_grpo.py", "devselect", *which), progress=lambda: len(list(folder.glob("devselect/*/dev-select.jsonl"))))
+    if s.kind == "model_a":
+        return Step(s.name, s.done, lambda: script("m7_grpo.py", "devselect", "--model-a", "--go", go), progress=lambda: 0)
+    if s.kind == "moved":
+        return Step(s.name, s.done, lambda: script("m7_moved.py"), show=True, stop="STOP as planned after seed 42: start the same command again for the other seeds")
+    return Step(s.name, s.done, lambda: script("m7_accept.py", "--go", go), show=True, progress=lambda: len(list(X.OUT.glob("accept/*/dev-accept.jsonl"))))
 
 
 def steps(smoke: str, go: str) -> Iterator[Step]:
     """In the order of the plan, as far as it is known: the number of seeds is decided only after the timing run."""
-    manifest, moved, model_a = P.load_manifest(ROOT), X.OUT / "moved.json", X.OUT / "devselect/model_a/dev-select.jsonl"
-    yield Step("all runs so far were started with the present code", lambda: not X.other_code(), code=ASK,
-               stop="STOP AND ASK: the code has changed since the first runs, so the arms could not be compared")
+    manifest = P.load_manifest(ROOT)
+    reason = X.stop_and_ask(manifest)
+    yield Step("nothing so far needs a decision of the owner", lambda: reason is None, stop=reason or "", code=ASK)
     yield Step("GPU checks and timing run", lambda: X.passed(manifest), lambda: ["bash", "scripts/m7_smoke.sh", smoke], show=True)
     yield Step("number of seeds", (ROOT / X.SEEDS).exists, lambda: script("m7_grpo.py", "seeds"), show=True)
     yield Step(f"{X.SEEDS} is committed", lambda: X.decided_seeds() is not None, stop=f"STOP as planned: commit {X.SEEDS}, then start the same command again")
     if (seeds := X.decided_seeds()) is None:
         return
-    first, runs = [(arm, seeds[0]) for arm in X.MAIN], X.all_runs(manifest, seeds)
-    for run in first:
-        yield from one_run(*run, go)
-    yield Step("dev-select Model A", model_a.exists, lambda: script("m7_grpo.py", "devselect", "--model-a", "--go", go), progress=lambda: 0)
-    yield Step("has an arm moved?", moved.exists, lambda: script("m7_moved.py"), show=True,
-               stop="STOP as planned after seed 42: start the same command again for the other seeds")
-    yield Step("an arm has moved", lambda: any(X.read_json(moved).get("moved", {}).values()), stop="STOP AND ASK: no arm has moved from Model A", code=ASK)
-    for run in runs:
-        if run not in first:
-            yield from one_run(*run, go)
-    yield Step("go or no-go", (X.OUT / "accept.json").exists, lambda: script("m7_accept.py", "--go", go), show=True,
-               progress=lambda: len(list(X.OUT.glob("accept/*/dev-accept.jsonl"))))
+    for planned in X.order(manifest, seeds):
+        yield as_step(planned, go)
 
 
 def hours_left() -> str:
@@ -127,7 +123,7 @@ def hours_left() -> str:
 
 def in_the_way() -> tuple[str, str] | None:
     """What has to pass before a step can start. The steps check it again themselves."""
-    if files := X.changed(*CODE):
+    if files := P.changed(root=X.ROOT):
         return "not committed", ", ".join(files)
     used = X.Vram().start_mib
     return ("the GPU is in use", f"{used} MiB") if used > X.MAX_USED_MIB else None
@@ -157,7 +153,7 @@ def launch(command: list[str], log: Path, lock) -> tuple[int, list[str]]:
 
 
 def perform(step: Step, lock) -> int:
-    """Starts the step, and again after a crash as long as it gets on. 0: done. 3: done, stop and ask. 1: refused or failed."""
+    """Starts the step, and again after a crash as long as it gets on. 0: done. 3: stop and ask. 1: refused or failed."""
     log = ROOT / f"logs/m7_all_{''.join(c if c.isalnum() else '_' for c in step.name)}.log"
     stuck, before = 0, step.progress() if step.progress else 0
     while True:
@@ -168,8 +164,13 @@ def perform(step: Step, lock) -> int:
         if step.show:
             print("\n".join(lines), flush=True)
         if step.done():
-            say(f"DONE {step.name}" + (f": {last}" if last.startswith("DIVERGED") else ""))
-            return ASK if code == ASK else 0
+            say(f"DONE {step.name}")
+        if code == ASK:
+            asked = next((x for x in reversed(lines) if x.startswith(X.STOP_AND_ASK)), last)
+            say(f"{step.name}: {asked} (see {log.relative_to(ROOT)})")
+            return ASK
+        if step.done():
+            return 0
         where = f"{step.name}, exit code {code}: {last} (see {log.relative_to(ROOT)})"
         if last.startswith("ABORT"):
             say(f"REFUSED {where}")

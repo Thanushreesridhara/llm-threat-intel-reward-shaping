@@ -1,4 +1,5 @@
 """M7: the check "moved / not moved" of docs/m7_moved_rule.md. Made-up answers; no GPU."""
+# ruff: noqa: E501
 
 import json
 import re
@@ -8,12 +9,13 @@ from pathlib import Path
 
 import numpy as np
 import pytest
+import tiny_plan as plan
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 import m7_moved as V  # noqa: E402, N812
 
-N = 250
+X, N = plan.X, 250
 
 
 def policies(seed: int = 0) -> np.ndarray:
@@ -68,22 +70,23 @@ def folder(path: Path, answers: dict, adapter: str, samples: int) -> None:
 
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
-    """Three finished runs of seed 42: C is much surer than Model A, B' and R are Model A again."""
+    """The plan up to the check. Of the three finished runs of seed 42, C is much surer than Model A; B' and R are Model A again."""
     git = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com"]
-    files = {V.RULE: "rule", "scripts/m7_moved.py": "code", "src/ctirl/eval/stats.py": "code",
-             V.P.MANIFEST: json.dumps({"source": {"adapter_sha256": "a"}})}
+    files = {V.RULE: "rule", "scripts/m7_moved.py": "code", "src/ctirl/eval/stats.py": "code", "scripts/run_eval.py": "code",
+             V.P.MANIFEST: json.dumps(plan.manifest()), X.SEEDS: json.dumps({"seeds": X.ALL_SEEDS[:5]}), "DECISIONS.md": "none\n"}
     for name, text in files.items():
         (tmp_path / name).parent.mkdir(parents=True, exist_ok=True)
         (tmp_path / name).write_text(text)
     for command in (["git", "init", "-q"], [*git, "add", "."], [*git, "commit", "-qm", "x"]):
         subprocess.run(command, cwd=tmp_path, check=True, capture_output=True)
+    for module, name, value in ((V, "ROOT", tmp_path), (X, "ROOT", tmp_path), (X, "OUT", tmp_path / "outputs/m7")):
+        monkeypatch.setattr(module, name, value)
+    plan.pass_gpu_checks(tmp_path)
     rng, p = np.random.default_rng(3), policies()
     folder(tmp_path / "outputs/m7/devselect/model_a", sample(p, 10, rng), "a", 10)
     for arm, q in {"Bp": p, "C": p**3 / (p**3).sum(axis=1, keepdims=True), "R": p}.items():
-        run = tmp_path / f"outputs/m7/runs/{arm}_42"
+        run = plan.finish(tmp_path, f"{arm}_42", {"adapter_sha256": arm, "of": 500})
         folder(run / "devselect/step-0500", sample(q, 5, rng), arm, 5)
-        (run / "runs.jsonl").write_text(json.dumps({"adapter_sha256": arm, "of": 500, "finite_weights": True}) + "\n")
-    monkeypatch.setattr(V, "ROOT", tmp_path)
     return tmp_path
 
 
@@ -103,11 +106,45 @@ def test_it_stops_only_if_no_arm_has_moved(repo, capsys):
     assert lines == ["B': not moved", "C: not moved", "R: not moved", "STOP AND ASK: no arm has moved from Model A"]
 
 
-def test_weights_that_are_not_finite_count_as_moved(repo, capsys):
-    last = {"adapter_sha256": "R", "of": 500, "finite_weights": False}
-    (repo / "outputs/m7/runs/R_42/runs.jsonl").write_text(json.dumps(last) + "\n")
-    assert V.main() == 0
-    assert "R: moved (its weights are not finite numbers" in capsys.readouterr().out
+def commit(repo: Path, name: str, text: str) -> None:
+    (repo / name).write_text(text)
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qam", "y"], cwd=repo, check=True)
+
+
+def test_weights_that_are_not_finite_stop_the_check_and_never_count_as_moved(repo, capsys):
+    plan.finish(repo, "C_42", {"adapter_sha256": "C", "of": 500, "finite_weights": False})
+    assert V.main() == 3 and not (repo / "outputs/m7/moved.json").exists()
+    out = capsys.readouterr().out
+    assert out.startswith("STOP AND ASK: the weights are not finite numbers in C_42") and "moved\n" not in out
+    # the owner lets M7 go on: C has still not moved, and neither have the other two
+    commit(repo, "DECISIONS.md", plan.approval("D7", X.GO_ON.format("C_42")) + "\n")
+    assert V.main() == 3
+    out = capsys.readouterr().out
+    assert "C: not moved (its weights are not finite numbers" in out and "STOP AND ASK: no arm has moved" in out
+    assert json.loads((repo / "outputs/m7/moved.json").read_text())["moved"] == {"Bp": False, "C": False, "R": False}
+
+
+def test_started_by_hand_it_has_the_checks_of_the_runner(repo, capsys):
+    def refused(code: int, reason: str) -> None:
+        assert V.main() == code and reason in capsys.readouterr().out and not (repo / "outputs/m7/moved.json").exists()
+
+    for name in ("scripts/run_eval.py", "scripts/open_pools.py", "scripts/m4_counts.py"):  # changed, or new and not committed
+        (repo / name).write_text("changed")
+        refused(1, f"not committed: {name}")
+        if name == "scripts/run_eval.py":
+            (repo / name).write_text("code")
+        else:
+            (repo / name).unlink()
+    answers = repo / "outputs/m7/runs/R_42/devselect.jsonl"
+    answers.rename(repo / "aside")
+    refused(1, "these steps come first: dev-select R_42")
+    (repo / "aside").rename(answers)
+    commit(repo, X.SEEDS, json.dumps({"seeds": [42, 1337, 7]}))
+    with pytest.raises(SystemExit, match="other seeds than the plan"):
+        V.main()
+    commit(repo, X.SEEDS, json.dumps({"seeds": X.ALL_SEEDS}))
+    commit(repo, "scripts/run_eval.py", "other code")
+    refused(3, "STOP AND ASK: these runs were made under other conditions")
 
 
 def test_it_refuses_other_answers_a_changed_rule_and_unfinished_runs(repo, capsys):
@@ -128,10 +165,10 @@ def test_it_refuses_other_answers_a_changed_rule_and_unfinished_runs(repo, capsy
         V.main()
     rows.write_text("".join(lines))
     (repo / "outputs/m7/runs/R_42/runs.jsonl").rename(repo / "aside")
-    assert V.main() == 1 and "R_42 is not finished" in capsys.readouterr().out
+    assert V.main() == 1 and "these steps come first: train R_42" in capsys.readouterr().out
     (repo / "aside").rename(repo / "outputs/m7/runs/R_42/runs.jsonl")
     (repo / V.RULE).write_text("another rule")
-    assert V.main() == 1 and "differs from the committed" in capsys.readouterr().out
+    assert V.main() == 1 and "docs/m7_moved_rule.md" in capsys.readouterr().out
     assert not (repo / "outputs/m7/moved.json").exists()
 
 

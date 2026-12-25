@@ -2,6 +2,8 @@
 
 Written and hashed before any GRPO run. Code: `scripts/m7_moved.py`, `paired_bootstrap` in `src/ctirl/eval/stats.py`.
 
+**Amended on 2026-12-25, before any M7 run (owner, after the review of `56a72f9`):** weights that are not finite numbers mean stop and ask, and never "moved". Before, such an arm counted as moved, so a run that had broken down could have let M7 go on. Only item 7 changed. SHA-256 of the text before: `35dc621cd3c9faebc38dd8af2d08ed585e8915d5a64b97212903d632962f3223`.
+
 ## The owner's rule (section 4 of `reports/M7_plan.md`)
 - After seed 42 of B', C and R: stop only if no arm has moved from Model A.
 - An arm has moved if its answers on Dev-Select differ from Model A's by more than a second sample of Model A does (95% paired bootstrap interval of the excess above 0).
@@ -14,7 +16,7 @@ Written and hashed before any GRPO run. Code: `scripts/m7_moved.py`, `paired_boo
 4. **Excess.** Distance of the arm from Model A, minus distance of the second sample from Model A, per item.
 5. **Interval.** `paired_bootstrap` over the 250 items, 1,000 resamples, seed 42. The arm has moved if the lower end is above 0.
 6. **Result.** One line per arm, and yes or no per arm in `outputs/m7/moved.json`, written once. If no arm has moved, the exit code is 3: stop and ask.
-7. **Weights that are not finite.** Such an arm has no answer on any item (section 4 of the plan). It counts as moved, and the line says why.
+7. **Weights that are not finite.** The check is not made: stop and ask, exit code 3. Such an arm has no answer on any item (section 4 of the plan). If the owner decides that M7 goes on, it counts as not moved, and the line says why.
 
 ## Why a squared distance
 Confirmed by the owner on 2026-12-25: shifts in the shares of the answers count, also when an arm only becomes surer of Model A's usual answer. The comparison is with a second sample of Model A that has the same number of answers. This paragraph and the heading are all that changed since the first version (`39447953…`); the rule and the code are the same.

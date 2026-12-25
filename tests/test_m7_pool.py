@@ -19,6 +19,8 @@ sys.path.insert(0, str(ROOT / "scripts"))
 import m7_control_r as R  # noqa: E402, N812
 import m7_pool as P  # noqa: E402, N812
 
+from ctirl.rewards import ontology  # noqa: E402
+
 ITEMS = tiny.items(60)
 
 
@@ -36,12 +38,15 @@ def git(root: Path, *args: str) -> None:
     subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=root, check=True, capture_output=True)
 
 
+def approval(number: str, words: str) -> str:
+    return f"| {number} | APPROVED: {words} | Owner |"
+
+
 @pytest.fixture
 def repo(tmp_path, monkeypatch):
     """A scratch repository with a decision, and a pool of 60 made-up prompts behind open_pools.load."""
     git(tmp_path, "init", "-q")
-    rows = [f"| D1 | {P.GO_FREEZE} | Owner |", f"| D2 | {P.GO_FREEZE} | Claude, for the owner's decision |", "| D3 | GRPO training still needs the owner's go | Owner / Claude |",
-            f"| D10 | x {P.GO_FREEZE} y | Owner / Claude |"]
+    rows = [approval("D1", P.GO_FREEZE), "| D3 | GRPO training still needs the owner's go | Owner / Claude |"]
     (tmp_path / "DECISIONS.md").write_text("\n".join(rows) + "\n")
     git(tmp_path, "add", "DECISIONS.md")
     git(tmp_path, "commit", "-qm", "x")
@@ -51,16 +56,53 @@ def repo(tmp_path, monkeypatch):
 
 
 def test_only_a_committed_decision_of_the_owner_counts(repo):
-    assert P.approved("D1", P.GO_FREEZE, repo) and P.approved("D10", P.GO_FREEZE, repo)
-    assert not any(P.approved(d, P.GO_FREEZE, repo) for d in (None, "", "D2", "D3", "D4", "1", "D"))
-    (repo / "DECISIONS.md").write_text(f"| D4 | {P.GO_FREEZE} | Owner |\n")
+    assert P.approved("D1", P.GO_FREEZE, repo)
+    assert not any(P.approved(d, P.GO_FREEZE, repo) for d in (None, "", "D3", "D4", "1", "D"))
+    (repo / "DECISIONS.md").write_text(approval("D4", P.GO_FREEZE) + "\n")
     assert not P.approved("D4", P.GO_FREEZE, repo)
     git(repo, "commit", "-qam", "y")
     assert P.approved("D4", P.GO_FREEZE, repo) and not P.approved("D1", P.GO_FREEZE, repo)
-    for path in ("m7_pool.py", "m7_grpo.py"):  # no decision so far says yes to anything that these scripts start
-        for words in re.findall(r'^GO_\w+ = "(.+)"$', (ROOT / "scripts" / path).read_text(), re.MULTILINE):
-            rows = [x for x in (P.committed("DECISIONS.md") or "").splitlines() if words in x]
-            assert not [x for x in rows if int(re.match(r"\| D(\d+) \|", x)[1]) <= 91]
+    for path in ("m7_pool.py", "m7_grpo.py"):  # nothing up to D97 approves anything that these scripts start
+        for words in re.findall(r'^GO_\w+ = "(.+?)"', (ROOT / "scripts" / path).read_text(), re.MULTILINE):
+            assert not [n for n in P.standing(words, ROOT) if int(n[1:]) <= 97]
+
+
+GO = "freeze the pruned GRPO pool"
+REFUSED = {
+    "a negation": f"| D5 | NOT APPROVED: {GO} | Owner |",
+    "another negation": f"| D5 | APPROVED: do not {GO} | Owner |",
+    "a negation behind it": f"| D5 | APPROVED: {GO}, but not yet | Owner |",
+    "a quotation": f'| D5 | The words "APPROVED: {GO}" are needed here | Owner |',
+    "a quotation of the words alone": f'| D5 | APPROVED: "{GO}" | Owner |',
+    "the owner has not decided": f"| D5 | APPROVED: {GO} | Owner to decide |",
+    "the owner decides later": f"| D5 | APPROVED: {GO} | Claude; the owner decides |",
+    "not the owner alone": f"| D5 | APPROVED: {GO} | Owner / Claude |",
+    "the old form": f"| D5 | {GO} | Owner |",
+    "a longer text": f"| D5 | Decided today. APPROVED: {GO} | Owner |",
+    "a wider scope": f"| D5 | APPROVED: {GO} and start | Owner |",
+    "a narrower scope": "| D5 | APPROVED: freeze the pruned | Owner |",
+    "crossed out": f"| D5 | ~~APPROVED: {GO}~~ | Owner |",
+    "an example in a code block": f"```\n| D5 | APPROVED: {GO} | Owner |\n```",
+    "a comment": f"<!-- not yet\n| D5 | APPROVED: {GO} | Owner |\n-->",
+    "a quoted line": f"> | D5 | APPROVED: {GO} | Owner |",
+    "withdrawn": f"| D5 | APPROVED: {GO} | Owner |\n| D6 | WITHDRAWN: {GO} | Owner |",
+    "withdrawn in other words around it": f"| D5 | APPROVED: {GO} | Owner |\n| D6 | **Withdrawn: `{GO}`**, the prompts have changed | Owner / Claude |",
+    "two rows with one number": f"| D5 | APPROVED: {GO} | Owner |\n| D5 | Something else | Owner |",
+}
+
+
+@pytest.mark.parametrize("case", REFUSED)
+def test_only_the_fixed_form_is_an_approval(repo, case):
+    (repo / "DECISIONS.md").write_text(f"| # | Decision | Reason |\n|---|---|---|\n{REFUSED[case]}\n")
+    git(repo, "commit", "-qam", "y")
+    assert P.approved("D5", P.GO_FREEZE, repo) is False
+
+
+def test_an_approval_stands_until_its_own_scope_is_withdrawn_and_can_be_given_again(repo):
+    decide(repo, approval("D5", GO), "| D6 | WITHDRAWN: something else | Owner |")
+    assert P.approved("D5", GO, repo) and P.approved("D1", GO, repo)
+    decide(repo, f"| D7 | WITHDRAWN: {GO} | Owner |", approval("D8", GO))
+    assert [P.approved(d, GO, repo) for d in ("D1", "D5", "D7", "D8")] == [False, False, False, True]
 
 
 def decide(repo: Path, *rows: str) -> None:
@@ -89,7 +131,7 @@ def test_model_a_is_the_seed_42_model_of_a_clear_winner_or_the_one_that_the_owne
     for result in ({"winner": "quote", "clear": False}, {"winner": None, "clear": True}):
         choice.write_text(json.dumps(result))
         refused()
-    decide(repo, "| D20 | Model A is v24_42, seed 42 | Owner |", "| D21 | Model A is v24_42 | Claude |", "| D22 | Model A is quote_1337 | Owner |",
+    decide(repo, approval("D20", "Model A is v24_42"), "| D21 | APPROVED: Model A is v24_42 | Claude |", approval("D22", "Model A is quote_1337"),
            "| D23 | not Model A is v24_42 but Model A is quote_42 | Owner |", "| D24 | the owner's go | Owner |")
     v24 = ("outputs/m6/sft/v24_42/adapter", P.open_pools.sha(b"v24_42"))
     assert P.model_a("D20", repo) == v24
@@ -137,13 +179,13 @@ def test_rollouts_of_other_settings_models_or_prompts_are_refused(tmp_path):
 def test_the_whole_command_from_the_rollouts_to_the_frozen_pool(repo, monkeypatch, capsys):
     import run_eval
 
-    for f in P.RULES:
+    for f in (*P.RULES, "scripts/open_pools.py", "scripts/run_eval.py"):
         (repo / f).parent.mkdir(exist_ok=True)
         shutil.copy2(ROOT / f, repo / f)
     git(repo, "add", "scripts")
     sft_model(repo, "quote_42")
     (repo / "outputs/m6/choice_result.json").write_text('{"winner": "quote", "clear": false}')
-    decide(repo, "| D20 | Model A is quote_42 | Owner |")
+    decide(repo, approval("D20", "Model A is quote_42"))
     cfg = {"system": "adapter", "samples": 8, "sampling": P.open_pools.GRPO_SAMPLING, "cap": 4096, "limit": None, "prompt_tokens_max": 1536,
            "adapter": {"adapter_sha256": P.open_pools.sha(b"quote_42")}, "pool_ids_sha256": {"grpo-train": P.open_pools.id_hash(i["id"] for i in ITEMS)}}
     (repo / "prune").mkdir()
@@ -174,6 +216,10 @@ def test_the_whole_command_from_the_rollouts_to_the_frozen_pool(repo, monkeypatc
     monkeypatch.setattr(R, "SIZE_SHARE", 100.0)
     assert P.main(check) == 0 and "60 prompts, 1 too long, 5 always right within 1024 tokens, 54 kept" in capsys.readouterr().out
     assert P.main([*check, "--freeze", "D20"]) == 1 and P.GO_FREEZE in capsys.readouterr().out
+    for f in ("scripts/run_eval.py", "scripts/open_pools.py"):
+        (repo / f).write_text("changed")
+        assert P.main([*check, "--freeze", "D1"]) == 1 and f"not committed: {f}" in capsys.readouterr().out
+        git(repo, "checkout", f)
     assert not any(f.exists() for f in files)  # nothing so far has written a file
     assert P.main([*check, "--freeze", "D1"]) == 0 and all(f.exists() for f in files)
     source = json.loads(files[2].read_text())["source"]
@@ -234,6 +280,7 @@ def test_the_arms_pay_the_same_except_for_a_wrong_but_valid_id():
 
 
 def test_the_correlation_is_the_one_that_the_other_script_prints(tmp_path, monkeypatch, capsys):
+    ontology.reset_missing_gold()  # it counts for the whole process, so also what other test files left behind
     prompts = rollouts()
     path = tmp_path / "r.jsonl"
     path.write_text("".join(json.dumps({"id": k, "completion": v[2], "gold_id": v[1]}) + "\n" for k, v in prompts.items()))

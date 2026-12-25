@@ -17,6 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 import tiny_world
+from tiny_plan import saved
 
 import m7_accept as A  # isort: skip  # tiny_world has added scripts/ to the path
 import m7_all as Y  # isort: skip
@@ -44,7 +45,7 @@ class Steps:
             fault = self.faults[key].pop(0)
             if step := fault.get("checkpoint"):
                 run = self.run(words)
-                write(run, "config.json", json.dumps({"code": G.code_hash(self.root)}))
+                write(run, "config.json", saved(self.root))
                 for file in G.CHECKPOINT_FILES:
                     write(run, f"checkpoints/checkpoint-{step}/{file}", "")
             return fault["code"], ["something", fault["line"]]
@@ -61,7 +62,7 @@ class Steps:
         elif kind == "seeds":
             write(self.root, X.SEEDS, json.dumps({"seeds": [42, 1337, 7]}))
         elif kind == "train":
-            write(self.run(words), "config.json", json.dumps({"code": G.code_hash(self.root)}))
+            write(self.run(words), "config.json", saved(self.root))
             write(self.run(words), "runs.jsonl", json.dumps({"adapter_sha256": "x"}) + "\n")
         elif kind == "devselect" and "--model-a" in words:
             write(X.OUT, "devselect/model_a/dev-select.jsonl", "")
@@ -80,11 +81,11 @@ class Steps:
 def plan(tmp_path, monkeypatch):
     """A scratch repository with a frozen pool, and steps that only leave their files behind."""
     git(tmp_path, "init", "-q")
-    manifest = {"shallow": {"runs": True, "correlation_with_c": 0.9}, "ids_sha256": "i", "files_sha256": {P.CONTROL: "r"}, "source": {"adapter_sha256": "a"}}
+    manifest = {"shallow": {"runs": True, "correlation_with_c": 0.9}, "ids_sha256": "i", "files_sha256": {P.CONTROL: "r"}, "source": {"adapter_sha256": "a", "texts_sha256": "t"}}
     write(tmp_path, P.MANIFEST, json.dumps(manifest))
     commit(tmp_path, P.MANIFEST)
     launch = Steps(tmp_path)
-    for module, name, value in ((Y, "ROOT", tmp_path), (X, "ROOT", tmp_path), (X, "OUT", tmp_path / "outputs/m7"), (Y, "launch", launch), (Y, "in_the_way", lambda: None)):
+    for module, name, value in ((Y, "ROOT", tmp_path), (X, "ROOT", tmp_path), (X, "OUT", tmp_path / "outputs/m7"), (X, "ALL_SEEDS", (42, 1337, 7)), (Y, "launch", launch), (Y, "in_the_way", lambda: None)):
         monkeypatch.setattr(module, name, value)
     return launch
 
@@ -122,20 +123,23 @@ def test_everything_runs_in_the_order_of_the_plan_with_two_planned_stops(plan, c
 
 
 def test_the_order_is_the_one_that_the_training_script_enforces(plan):
-    """Every run that the runner starts is allowed at that moment by why_not_train."""
-    inner, asked = plan.work, []
+    """Every step after the GPU checks is allowed at the moment at which the runner starts it, and not one step earlier."""
+    inner, asked, early = plan.work, [], []
 
     def work(words):
-        if "train" in words:
-            arm, number = (words[words.index(k) + 1] for k in ("--arm", "--seed"))
-            asked.append(X.why_not_train(arm, int(number), P.load_manifest(plan.root)))
+        manifest = P.load_manifest(plan.root)
+        if X.passed(manifest) and X.decided_seeds():
+            steps = X.order(manifest, X.decided_seeds())
+            now = next(n for n, s in enumerate(steps) if not s.done())
+            asked.append(X.why_not_yet(steps[now].name, manifest))
+            early.extend(X.why_not_yet(s.name, manifest) for s in steps[now + 1 :])
         return inner(words)
 
     plan.work = work
     Y.main(RUN)
     commit(plan.root, X.SEEDS)
     assert (Y.main(RUN), Y.main(RUN)) == (0, 0)
-    assert asked == [None] * 14
+    assert asked == [None] * (14 * 2 + 3) and early and all("these steps come first: " in reason for reason in early)
 
 
 def test_b_double_prime_is_left_out_if_it_does_not_run(plan):
@@ -205,14 +209,100 @@ def test_failed_gpu_checks_are_not_tried_again(plan, capsys):
     assert "FAILED GPU checks and timing run" in capsys.readouterr().out
 
 
-def test_changed_training_code_stops_before_the_gpu_checks_run_again(plan, capsys):
+@pytest.mark.parametrize("file", ["uv.lock", "scripts/m7_grpo.py", "scripts/open_pools.py", "scripts/run_eval.py", "scripts/m4_counts.py", "src/ctirl/train/grpo.py"])
+def test_changed_training_code_stops_before_the_gpu_checks_run_again(plan, capsys, file):
     ready(plan)
     assert Y.main(RUN) == 0
     plan.started.clear()
-    write(plan.root, "uv.lock", "another package")
-    commit(plan.root, "uv.lock")
+    write(plan.root, file, "changed and committed")
+    commit(plan.root, file)
     assert Y.main(RUN) == 3 and not plan.started
-    assert "the code has changed since the first runs" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "STOP AND ASK: these runs were made under other conditions than the present ones" in out and "C_42 (training code)" in out
+
+
+def test_any_other_condition_that_differs_from_earlier_runs_stops_too(plan, capsys, monkeypatch):
+    ready(plan)
+    assert Y.main(RUN) == 0
+    plan.started.clear()
+    capsys.readouterr()
+
+    def stops(what: str) -> None:
+        assert Y.main(RUN) == 3 and not plan.started and f"C_42 ({what})" in capsys.readouterr().out
+        for name in ("train Bpp_42", "dev-select C_42", "go or no-go"):  # and a step that is started by hand
+            assert X.why_not_yet(name, P.load_manifest(plan.root)).startswith("STOP AND ASK: these runs were made under other conditions")
+
+    now = G.versions()
+    with monkeypatch.context() as m:
+        m.setattr(G, "versions", lambda: now | {"vllm": "0.0.0"})
+        stops("packages")
+    with monkeypatch.context() as m:
+        m.setitem(G.SETTINGS["trainer"], "learning_rate", 2e-5)
+        stops("settings")
+    with monkeypatch.context() as m:
+        m.setitem(P.open_pools.GRPO_SAMPLING, "temperature", 0.123)
+        stops("sampling")
+    good = json.loads((plan.root / P.MANIFEST).read_text())
+    for what, change in (("prompt pool", {"ids_sha256": "other"}), ("prompt pool", {"source": good["source"] | {"texts_sha256": "other"}}),
+                         ("credit file of R", {"files_sha256": {P.CONTROL: "other"}}), ("Model A", {"source": good["source"] | {"adapter_sha256": "other"}})):
+        write(plan.root, P.MANIFEST, json.dumps(good | change))
+        commit(plan.root, P.MANIFEST)
+        stops(what)
+    write(plan.root, P.MANIFEST, json.dumps(good))
+    commit(plan.root, P.MANIFEST)
+    one = X.OUT / "runs/C_42/config.json"
+    body = one.read_text()
+    one.write_text(json.dumps(json.loads(body) | {"overrides": {"learning_rate": 1}}))
+    stops("settings")
+    one.write_text(json.dumps({"code": json.loads(body)["code"]}))  # a run that did not save its conditions cannot be compared
+    assert Y.main(RUN) == 3 and not plan.started
+    one.write_text(body)
+    assert Y.main(RUN) == 0 and plan.started
+
+
+def test_only_the_two_seed_lists_of_the_plan_are_taken(plan, monkeypatch):
+    monkeypatch.setattr(X, "ALL_SEEDS", (42, 1337, 80085, 7, 2024, 11, 101, 555, 3407, 9001))
+    for seeds, good in ((X.ALL_SEEDS, True), (X.ALL_SEEDS[:5], True), (X.ALL_SEEDS[:3], False), (X.ALL_SEEDS[:9], False), (X.ALL_SEEDS[:5][::-1], False),
+                        ((42, 1337, 80085, 7, 2025), False), ((42,), False), ((), False)):
+        write(plan.root, X.SEEDS, json.dumps({"seeds": list(seeds)}))
+        assert X.decided_seeds() is None  # not committed
+        commit(plan.root, X.SEEDS)
+        if good:
+            assert X.decided_seeds() == list(seeds)
+        else:
+            with pytest.raises(SystemExit, match="other seeds than the plan"):
+                X.decided_seeds()
+
+
+def test_weights_that_are_not_finite_stop_everything_until_the_owner_has_decided(plan, capsys):
+    ready(plan)
+    record = {"adapter_sha256": "x", "finite_weights": False}
+    inner = plan.work
+
+    def work(words):
+        done = inner(words)
+        if "train" in words and "C" in words:
+            write(plan.run(words), "runs.jsonl", json.dumps(record) + "\n")
+            return 3, ["STOP AND ASK: the weights are not finite numbers in C_42"]
+        return done
+
+    plan.work = work
+    assert Y.main(RUN) == 3 and names(plan.started) == [*seed(42, "Bp"), "train C 42"]
+    assert "STOP AND ASK: the weights are not finite numbers in C_42" in capsys.readouterr().out
+    assert Y.main(RUN) == 3 and len(plan.started) == 3  # starting it again does not get past it
+    row = "| D99 | APPROVED: go on with M7 after weights that are not finite in C_42 | Owner |"
+    assert row.replace("D99", "Dnn") in capsys.readouterr().out  # the number is for the owner to fill in
+    for text, code in ((row.replace("C_42", "R_42"), 3), (row.replace("Owner |", "Owner to decide |"), 3), (row, 0)):
+        write(plan.root, "DECISIONS.md", text + "\n")
+        commit(plan.root, "DECISIONS.md")
+        assert Y.main(RUN) == code
+
+
+def test_a_run_that_says_stop_and_ask_is_not_tried_again(plan, capsys):
+    ready(plan)
+    plan.faults = {"train --arm C": [{"line": "STOP AND ASK: step 7: the log-probabilities are too far apart", "code": 3, "checkpoint": 25}]}
+    assert Y.main(RUN) == 3 and len([s for s in plan.started if "train --arm C " in s]) == 1
+    assert "STOP AND ASK: step 7" in capsys.readouterr().out
 
 
 def test_without_a_frozen_pool_nothing_starts(plan):
@@ -315,9 +405,15 @@ def test_the_script_of_the_gpu_checks_runs_every_leg_and_stops_at_the_first_fail
         done = subprocess.run(["bash", "scripts/m7_smoke.sh", "D1"], cwd=tmp_path, env=os.environ | {"FAIL": fail}, capture_output=True, text=True)
         return done.returncode, (tmp_path / "calls").read_text().splitlines(), done.stdout.splitlines()[-1]
 
+    python.write_text(python.read_text().replace("exit 1", 'exit "${CODE:-1}"'))
     want = [f"-u scripts/m7_grpo.py smoke {leg} --go D1" for leg in ("beta0", *X.LEGS)]
     assert run("none")[:2] == (0, [*want, "scripts/m7_grpo.py verdict"])
     assert run("repeat") == (1, want[:3], "ABORT: made up")  # the runner sees the refusal of a leg as its last line
+    os.environ["CODE"] = "3"
+    try:
+        assert run("repeat")[0] == 3  # stop and ask gets through to the runner
+    finally:
+        del os.environ["CODE"]
 
 
 # --- the whole milestone in small -------------------------------------------------------------------------------------
@@ -371,6 +467,7 @@ def test_the_whole_milestone_in_small_with_a_crash_on_the_way(small, capsys, mon
     commit(small, X.SEEDS)
     assert Y.main(["--smoke", "D1", "--train", "D1"]) == 1  # the wrong decision: refused by the step itself
     assert "REFUSED train Bp_42" in capsys.readouterr().out and not (X.OUT / "runs").exists()
+    monkeypatch.setattr(P, "changed", lambda root: [])  # this scratch repository leaves some files uncommitted
 
     one, calls = tiny.Engine.one, []
 

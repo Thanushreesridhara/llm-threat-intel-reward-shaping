@@ -2,7 +2,7 @@
 """Go or no-go to M10 on Dev-Accept, once, after every planned run of M7 (section 4 of reports/M7_plan.md, step 5).
 Rule: docs/m7_accept_rule.md.
 
-  m7_accept.py --go D99      first the answers of Model A and of every final model, then the result. Needs the committed owner decision
+  m7_accept.py --go DNN      first the answers of Model A and of every final model, then the result. Needs the owner's approval
                              for the runs ("go for the M7 GRPO runs"). After a crash start it again: who has answered is not asked again
 
 This is the only script that opens Dev-Accept. scripts/run_eval.py makes the answers, with the settings of every other evaluation.
@@ -33,7 +33,6 @@ from ctirl.eval.stats import crossed_interval  # noqa: E402
 G, P = X.G, X.P
 ROOT = HERE.parent
 RULE, RESULT = "docs/m7_accept_rule.md", "outputs/m7/accept.json"
-FILES = (RULE, "scripts/m7_accept.py", "scripts/run_eval.py", "scripts/open_pools.py")
 TASK, ITEMS, SAMPLES = "dev-accept", 250, 5
 MIN_FORMAT, COMPARED, MODEL_A = 0.95, ("Bp", "C"), "model_a"
 
@@ -43,13 +42,9 @@ def why_not_open(go: str | None) -> str | None:
         return f"the check was made already; its result is in {RESULT}"
     if reason := X.why_not_start(go, X.GO_TRAIN):
         return reason
-    if X.changed(*FILES) or P.committed(RULE, ROOT) is None:
-        return "the rule or the code differs from the committed version"
-    if (seeds := X.decided_seeds()) is None:
-        return f"the number of seeds is not decided and committed ({X.SEEDS})"
-    if missing := [f"{a}_{s}" for a, s in X.all_runs(P.load_manifest(ROOT), seeds) if not G.finished(X.OUT / f"runs/{a}_{s}")]:
-        return f"Dev-Accept stays closed until every planned run is finished. Missing: {', '.join(missing)}"
-    return None
+    if P.committed(RULE, ROOT) is None:
+        return f"{RULE} is not committed"
+    return X.why_not_yet("go or no-go", P.load_manifest(ROOT))
 
 
 def accept_items(root: Path = ROOT) -> list[dict]:
@@ -142,8 +137,7 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--answer", metavar="MODEL", help=argparse.SUPPRESS)  # this script starts itself with it, once per model
     a = p.parse_args(argv)
     if reason := why_not_open(a.go):
-        print(f"ABORT: {reason}")
-        return 1
+        return X.refuse(reason)
     seeds = X.decided_seeds()
     all_models = models(P.load_manifest(ROOT), seeds)
     if a.answer:

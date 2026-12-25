@@ -29,6 +29,10 @@ def test_the_trainer_works_on_unsloths_version(tmp_path):
     assert len(found["part_1"]) == 6 and not any(found["part_1"].values())
     assert found["probe"]["same_with_beta_0"] and found["probe"]["changes_with_test_beta"]
     assert found["probe"]["reference_passes"] > 0
+    good, stale = found["engine"]["good"], found["engine"]["stale"]
+    assert len(good["now"]) == len(stale["now"]) == 48 and good["not_scored"] == stale["not_scored"] == 0
+    assert good["followed"] > 0.8 and good["gap_now"] < good["gap_start"]
+    assert stale["followed"] < 0.2 and stale["gap_now"] > stale["gap_start"]
     assert "although beta is 0" in found["beta_on"]
     assert "float16, not in bf16" in found["float16"]
 
@@ -52,18 +56,20 @@ def main():
     sampling = open_pools.GRPO_SAMPLING | {"temperature": 0.6}  # at 1.0 a loss that ignores it would look right
 
     def new_model():
-        model = tiny.model()
-        model.vllm_engine, model.load_lora = tiny.Engine(), lambda *a, **k: "lora"
+        model, engine = tiny.model(), tiny.Engine()
+        model.vllm_engine = engine
+        model.load_lora = lambda *a, **k: engine.load(tiny.merged(model)) or "lora"  # Unsloth calls it for each request
         return model
 
-    def set_up(name, resume=False, stop_at=None, probe=False, arm="C", model=None, **changes):
+    def set_up(name, resume=False, stop_at=None, probe=False, arm="C", model=None, compare_at=None, **changes):
         order = G.prompt_order(pool, 42, 4)
         cfg = G.run_config(arm, 42, 4, order, {"sampling": sampling})
         checkpoint = G.open_run(Path(name), cfg, resume)
         rows = [{"prompt": pool[i]["prompt"], "prompt_id": i, "gold_id": pool[i]["gold"], "family": pool[i]["family"]}
                 for i in order]
         return G.make_trainer(model or new_model(), tiny.tokenizer(), rows, reward_functions("ontology", tiny.GRAPHS),
-                              tiny.GRAPHS, Path(name), cfg, checkpoint, stop_at, probe, **(CPU | changes)), checkpoint
+                              tiny.GRAPHS, Path(name), cfg, checkpoint, stop_at, probe, compare_at,
+                              **(CPU | changes)), checkpoint
 
     def failure(trainer):
         try:
@@ -117,6 +123,13 @@ def main():
     plain.compute_loss = spy
     plain.train()
     rows = G.read_jsonl(Path("formula/metrics.jsonl"))
+    engine = {}
+    for stale in (False, True):
+        tiny.Engine.stale = stale
+        trainer = set_up(f"engine_{stale}", compare_at=4, learning_rate=2e-3)[0]  # bf16 hides smaller changes here
+        trainer.train()
+        engine["stale" if stale else "good"] = G.engine_report(trainer)
+    tiny.Engine.stale = False
     beta_on, float16 = set_up("beta")[0], set_up("float16")[0]
     beta_on.beta = 0.02
     float16._autocast_enabled, float16._autocast_dtype = True, torch.float16  # what Unsloth falls back to
@@ -127,6 +140,7 @@ def main():
         "resumed_equals_straight": logs[0] == logs[1] and G.adapter_distance(Path("straight") / last,
                                                                              Path("resumed") / last) == 0,
         "loaded_exactly": resumed.loaded_exactly, "part_1": part_1, "probe": probe.found, "beta_on": failure(beta_on),
+        "engine": engine,
         "float16": failure(float16)}))
 
 
