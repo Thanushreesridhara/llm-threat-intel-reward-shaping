@@ -46,6 +46,25 @@ def test_exact_and_invalid_answers_are_paid_like_in_every_arm():
     assert row.tolist() == [1.0, -0.5, 0.4, 0.4]
 
 
+def test_the_pruning_drops_only_prompts_with_every_answer_right():
+    rest = (np.zeros(3), np.zeros(3))
+    scored = {"all": ("cwe", [], np.ones(3), *rest), "some": ("cwe", [], np.array([1.0, 1.0, 0.5]), *rest),
+              "none": ("cwe", [], np.array([0.0, 0.0, -0.5]), *rest)}
+    assert R.always_exact(scored) == {"all"}
+
+
+def test_an_answer_after_the_cut_does_not_count():
+    from m7_advantages import cut_completions
+    from run_eval import pinned_graphs
+
+    late = "<think>\n" + "word " * 1500 + "\n</think>\n\n<answer>CWE-79</answer>"
+    prompts = {"p": ("cwe", "CWE-79", ["<think>\nshort\n</think>\n\n<answer>CWE-79</answer>", late])}
+    graphs = pinned_graphs()
+    assert R.always_exact(R.score_prompts(prompts, graphs, False)) == {"p"}
+    cut_completions(prompts, 1024)
+    assert R.always_exact(R.score_prompts(prompts, graphs, False)) == set()
+
+
 def test_compare_leaves_out_the_always_exact_prompts_and_matches_density_and_size():
     rng, scored = np.random.default_rng(0), {}
     for i in range(3000):

@@ -1,13 +1,14 @@
 # ruff: noqa: E501
 """Control arm R (D89): the credit values of C at the rates of C, given without looking at the ontology. Runs no model.
 
-  m7_control_r.py ROLLOUTS --pool grpo                 rates of C on Model A's rollouts, then R against C for the five training seeds
+  m7_control_r.py ROLLOUTS --pool grpo --cut-tokens 1024      rates of C on Model A's rollouts, then R against C for the five training seeds
   m7_control_r.py outputs/m5_v2/arm_B.jsonl --pool sft --text-field content --answer-only      the same on the teacher's answers (proxy)
 
 R pays 1.0 for the exact ID and -0.5 for an invalid one, like every arm. A wrong but valid answer gets one of C's credits (0.5, 0.4, 0.15,
 0.05 or 0), picked by a fixed hash of prompt, answer and training seed, so that over the rollouts each value comes up as often as in C.
 The same prompt, answer and seed always give the same credit. Rates are per family, because CWE and ATT&CK differ. Prompts with every
-answer right are left out, as in the pruned pool. The parser and the rewards are the ones used in training (src/ctirl/rewards).
+answer right are left out, as in the pruned pool. The parser and the rewards are the ones used in training (src/ctirl/rewards). Training stops an
+answer at 1,024 tokens, so longer rollouts need --cut-tokens 1024; the script then also says how many prompts the cut moves in or out.
 """
 
 import argparse
@@ -72,6 +73,11 @@ def score_prompts(prompts: dict, graphs: dict, answer_only: bool) -> dict:
     return out
 
 
+def always_exact(scored: dict) -> set:
+    """The prompts that the pruning drops: every answer earns the exact credit."""
+    return {k for k, v in scored.items() if (v[2] == ontology.EXACT).all()}
+
+
 def wrong_but_valid(c: np.ndarray) -> np.ndarray:
     return (c != ontology.EXACT) & (c != ontology.INVALID)
 
@@ -87,7 +93,8 @@ def measures(groups: np.ndarray) -> tuple[float, float, float]:
 
 
 def compare(scored: dict, seeds=SEEDS, group: int = 6, draws: int = 20, rng_seed: int = 0) -> dict:
-    kept = {k: v for k, v in scored.items() if (v[2] != ontology.EXACT).any()}
+    dropped = always_exact(scored)
+    kept = {k: v for k, v in scored.items() if k not in dropped}
     by_family: dict = {}
     for family, _, c, _, _ in kept.values():
         by_family.setdefault(family, []).extend(c[wrong_but_valid(c)].tolist())
@@ -117,9 +124,20 @@ def main() -> int:
     p.add_argument("--text-field", default="completion")
     p.add_argument("--family", choices=["attack", "cwe"])
     p.add_argument("--answer-only", action="store_true", help="the text has no think block: the ID term only")
+    p.add_argument("--cut-tokens", type=int, metavar="N", help="score only the first N tokens of an answer")
     p.add_argument("--json", type=Path, help="also write the result, rates included, to this file")
     a = p.parse_args()
-    r = compare(score_prompts(read_rollouts(a.file, a.pool, a.text_field, a.family), pinned_graphs(), a.answer_only))
+    prompts, graphs = read_rollouts(a.file, a.pool, a.text_field, a.family), pinned_graphs()
+    scored = score_prompts(prompts, graphs, a.answer_only)
+    if a.cut_tokens:
+        from m7_advantages import cut_completions
+
+        whole = always_exact(scored)
+        cut_completions(prompts, a.cut_tokens)
+        scored = score_prompts(prompts, graphs, a.answer_only)
+        cut = always_exact(scored)
+        print(f"every answer right: {len(cut)} prompts within {a.cut_tokens} tokens, {len(whole)} on the whole text; {len(cut ^ whole)} prompts differ\n")
+    r = compare(scored)
     print(f"{r['prompts']} prompts (those with every answer right are left out); rates of C over wrong but valid answers:")
     for family, table in r["rates"].items():
         print(f"  {family}: " + ", ".join(f"{v:g}: {100 * s:.1f}%" for v, s in table) + f", none: {100 * (1 - sum(s for _, s in table)):.1f}%")

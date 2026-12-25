@@ -35,7 +35,7 @@ Only the credit for a wrong but valid ID differs. An exact ID earns 1.0 and an i
 
 ## 2. The same in every arm
 - **Start:** Model A, the seed-42 model of the SFT set chosen under D87. One Model A for all GRPO seeds.
-- **Prompts:** the GRPO pool without the 1,000 SFT-choice prompts, pruned once with Model A (8 samples per prompt, only prompts with 8 of 8 right are dropped), then frozen with a hash. `scripts/open_pools.py` is the only way to these prompts and refuses to give them out without the SFT-choice list.
+- **Prompts:** the GRPO pool without the 1,000 SFT-choice prompts, pruned once with Model A (8 samples per prompt, only prompts with 8 of 8 right are dropped), then frozen with a hash. **An answer counts as right if it earns the exact credit within its first 1,024 tokens**, because training stops an answer there. `scripts/open_pools.py` is the only way to these prompts and refuses to give them out without the SFT-choice list.
 - **Settings:** 500 steps, 8 prompts per step, 6 answers per prompt, learning rate 1e-5, at most 1,024 new tokens, Dr. GRPO loss, no reward scaling, sampling as in the evaluation. No sweep, and no tuning per arm.
 - **beta 0.** No arm is pulled towards the untrained model. The test has three parts, and no run starts before it passes:
   1. every arm's trainer has beta 0 and no reference model;
@@ -49,7 +49,9 @@ Only the credit for a wrong but valid ID differs. An exact ID earns 1.0 and an i
 | Prompts kept | below 3,000: stop and ask | *open* |
 | R against C, per answer | for each seed, the share of wrong valid answers with credit within 3 points of C, and the mean credit within 10% | *open* |
 | R against C, per group of 6 | reported, no limit (see below) | *open* |
-| B'' | runs only if its advantages correlate with those of C below 0.95: total reward, groups of 6, kept prompts, mean of 20 draws (`scripts/m7_advantages.py`) | *open* |
+| B'' | runs only if its advantages correlate with those of C below 0.95: total reward, groups of 6, kept prompts, answers cut at 1,024 tokens, mean of 20 draws (`scripts/m7_advantages.py`) | *open* |
+
+**What 0.95 means.** For two arms with signals of equal size, about 32% of the signal still differs at a correlation of 0.95. On the teacher's answers (a proxy, prompts with 8 of 8 right left out) the correlation is 0.997 and 8% differs.
 
 **R cannot match C in everything.** In C the credits cluster: on some prompts most wrong answers earn something, on others none do. The hash spreads them evenly. On the teacher's saved answers (a proxy: 1,092 SFT-pool prompts that are not always right, ID term only):
 
@@ -88,15 +90,17 @@ So R gives a signal in somewhat more groups than C, and a slightly larger one. I
 Everything else is descriptive: single seeds, each family, B'', C1, C2, the temporal split and the public benchmarks.
 
 ## 6. Power
-Simulated with the reviewer's `scripts/m7_power.py`: 1,750 items, 5 seeds, interval over seeds and items, item variance 0.15. Chance that a true gain is found:
+Simulated with the reviewer's `scripts/m7_power.py`, in its final version: 1,750 items, 5 seeds, interval over seeds and items, item variance 0.15. Chance that a true gain is found:
 
 | True gain | seeds spread by 1.0 point | **1.5 points (assumed)** | 2.5 points |
 |---|---|---|---|
-| 0 points (false claim) | 2.0% | **2.3%** | 2.5% |
-| 1 point | 24% | **16%** | 10% |
-| 2 points | 69% | **49%** | 25% |
+| 0 points (false claim) | 2.7% | **2.7%** | 2.6% |
+| 1 point | 26% | **17%** | 10% |
+| 2 points | 70% | **49%** | 25% |
 | 3 points | 95% | **81%** | 48% |
 | 5 points | 100% | **99.5%** | 87% |
+
+If half of the item noise is common to all seeds, the figures change by at most 8 points, and false claims stay at or below 3.0%.
 
 - The plan can find a gain of 3 points or more. **At the assumed spread a true gain of 1 or 2 points is more likely missed than found**, and "no gain shown" must be reported that way.
 - Both tests succeed less often than one. If C is truly 3 points better than B' and than R, that chance is at least 62%.
@@ -135,4 +139,5 @@ The old plan had 213 h. The sweep (14 h) is gone; R and two more seeds are new.
 1. **Approve this plan**, or change it.
 2. **One Model A for all seeds?** I read D87 that way. The other choice is one Model A per seed: two more SFT runs (about 30 minutes), and the result would then also cover the spread between SFT runs. Pruning and R's rates would still come from the seed-42 model.
 3. **Prompts over the 1,536-token limit.** 13 of the 6,000 are longer (the longest has 2,706 tokens). I propose to leave them out of the pruned pool rather than cut them.
-4. The limits I had to choose: 3 points and 10% for R (section 3), the definition of "moved" (section 4), and 95% format validity for the go (section 4).
+4. **Token limit for the pruning.** I count right answers within the first 1,024 tokens, as the reviewer suggests (section 2). The other choice is the whole answer, up to 4,096 tokens.
+5. The limits I had to choose: 3 points and 10% for R (section 3), the definition of "moved" (section 4), and 95% format validity for the go (section 4).
