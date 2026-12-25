@@ -1,85 +1,138 @@
-# M7 plan: seed plan, prompts per step and wall-clock time (seeds and sweep approved 2026-12-24; nothing has run; SFT uses v2.4 under the documented exception D84: its audit failed)
+# M7 plan: arms, seeds, tests and GPU time
 
-The owner approved the seed plan and the sweep design on 2026-12-24 (D73). Nothing here has run, and M7 has not started. Time figures come from [reports/week1_profile.md](week1_profile.md) (measured: 110.5 s per step at 8 prompts per step, 56.2 s at 4, G=6, completion cap 1,024). They scale linearly with prompts per step (13.8 s per prompt per step); values for 16 and 32 prompts per step are **extrapolated, not measured**. Real post-SFT completions are probably shorter, so these lean high. One GPU runs one job at a time (12.6 GB device peak of 16 GB), so all times add.
+**DRAFT for the owner's approval, 2026-12-25 (D89). Nothing here has run.** It follows the independent review ([M7_review.md](M7_review.md)) and replaces the plan of D73 and D85, which stays in the git history (commit 5f6deeb). Figures marked *open* come from Model A's rollouts (D88), which are not in yet.
 
-## 1. Seed plan
-- **Final seeds: 42, 1337, 80085 for every arm: A, B', B'' and C (approved).** Three is the minimum; none of the claims rest on one seed.
-- **One Model A per seed (A_42, A_1337, A_80085).** The GRPO run with seed s starts from A_s, in all three arms, with the same prompt order. This keeps the matching protocol (same init, order and hyperparameters for a given seed) and includes SFT variance in the spread. The alternative (one shared A) would hide it.
-- **Pruned GRPO pool:** pruned once, with A_42, and shared by all runs including C1 (brief, errata). Flag: A_1337 and A_80085 did not take part in the pruning.
-- **Analysis:** per seed, the paired differences C minus B', C minus B'' and B'' minus B', each on Dev-Accept with the paired bootstrap; then the three per-seed differences are reported side by side, not averaged into one interval.
-- **Extra seeds 7 and 2024 (approved only under this rule):** for B', B'' and C together, never for one arm alone, and only if, after the three seeds, the interval over seeds for the main comparison includes zero. The interval is over the per-seed paired differences on Dev-Accept (three values: wide by construction, so it will often include zero; the rule is as the owner set it). It adds 6 GRPO runs plus 2 SFT runs, +92.4 h of GRPO at 8 prompts per step, plus about 9 h of evaluation.
-- Ablations C1 (no SFT, 1,000 steps) and C2 (no brevity term): one seed each (42), as in [docs/design.md](design.md).
-- An exact-resume test (20 steps against 10 + resume + 10) passes before any final run.
+**What changed**
 
-## 2. Prompts per step, to try on the validation split only
-Profile baseline: 8 prompts per step (G=6). Larger values lower the gradient variance and use more of the pool (500 steps at 8 is 4,000 prompt draws, about one pass over a 3,000-4,000 prompt pool). The cost is linear, and peak memory should not change because accumulation does the work (12.3 GB at 4 and 12.6 GB at 8; **16 and 32 are untested**).
-- **Step 0:** a 3-step memory and speed probe at 16 prompts per step (32 only if 16 clearly helps): about 0.4 h.
-- **Sweep on B' only (one seed, 42; Dev-Select only; Dev-Accept and the sealed pools are not touched):** 8 and 16 prompts per step.
-  - Equal compute (equal prompt draws): 8 prompts for 100 steps and 16 for 50 steps, 3.1 h each, 6.2 h.
-  - Equal steps: 16 prompts for 100 steps, 6.1 h (the 8-prompt run is shared). Total sweep 12.3 h.
-  - **32 prompts per step only if 16 clearly helps:** 25 steps (3.1 h) and 100 steps (12.3 h), +15.4 h.
-- **What decides:** Dev-Select accuracy and the stability metrics that need no labels: fraction of groups with zero reward variance, mean |A_i|, gradient-norm variance, KL, format rate. "Clearly helps" means the stability metrics and the Dev-Select accuracy both favour the larger setting.
-- **The winner is used for all rewards** (B', B'' and C, all seeds). The sweep does not repeat on C: if the best setting depends on the reward, this test cannot show it.
-- **Limit of this test (stated up front):** one seed and 250 Dev-Select items. A difference under about 8 accuracy points cannot be told from noise. The probe can reject a clearly worse setting. It cannot rank close ones. If the result is close, I will report that and use 8.
-- Sweep total: about 12.3 h plus 0.4 h probe plus about 1.5 h of Dev-Select evaluation: about 14 h (about 29 h if 32 is tried).
-
-## 3. Wall-clock time of each choice (GPU hours, one job at a time)
-| Item | 8 prompts/step | 16 prompts/step | 32 prompts/step |
-|---|---|---|---|
-| One 500-step GRPO run | 15.4 h | 30.7 h (extrapolated) | 61.4 h (extrapolated) |
-| 9 final runs (B', B'', C x 3 seeds) | 138.6 h | 276.5 h | 552.9 h |
-| C1 (1,000 steps) + C2 (500 steps) | 46.1 h | 92.1 h | 184.3 h |
-| **Added over the 8-prompt plan, final runs + ablations** | 0 | **+184 h (7.7 days)** | **+553 h (23 days)** |
-| Extra seeds 7 and 2024 (6 runs, only under the rule above) | +92.4 h | +184.3 h | +368.6 h |
-
-Other items (do not depend on prompts per step):
-- Three SFT runs (A): about 0.3 h each, **assumed**, plus one comparison run (section 5). The frozen v2.4 set (2,702 traces, 1,464 prompts) is 0.75 M tokens per epoch (prompt plus trace, counted with the Qwen tokenizer, chat template not included), two epochs; the throughput of 1,500 to 3,000 tokens per second is a guess, to be measured at M6.
-- Dev evaluation: about 15 min per 250-item pass (estimate from B1: about 3.2 s per prompt for four generations at 4,096 tokens; trained models may be faster). Five checkpoint passes per run and one Dev-Accept pass at the end: about 1.5 h per run, 13.5 h for the 9 final runs.
-- Optional LR sensitivity (5e-6, 1e-5, 2e-5; one seed; B', B'', C; 100 steps each; Dev-Select only): 9 runs of 3.1 h, 27.6 h at 8 prompts per step. It needs a separate approval, as the brief says, and is not in the totals.
-
-**Totals at 8 prompts per step:** final GRPO 138.6 h + ablations 46.1 h + SFT 1 h + evaluation about 13.5 h + sweep about 14 h = **about 213 GPU hours (the comparison run of section 5 adds about 1 h), about 9 days of continuous running.** If 16 wins: final runs 276.5 h + ablations 92.1 h + SFT 1 h + evaluation 13.5 h + sweep 14 h = **about 397 h, about 16.5 days.** If 32 wins (not recommended): about 781 h (32.5 days); I would stop and ask first. Extra seeds, if triggered, add about 100 h at 8.
-
-## 4. Status
-1. Seed plan: approved by the owner (D73). Extra seeds: only under the rule in section 1.
-2. Sweep: approved as above (B' only, 8 and 16, 32 only if 16 clearly helps).
-3. The SFT prompt decision is made (D73: the supported-ID wording). **SFT uses v2.4** (2,702 traces, 1,464 of 2,000 prompts, SHA-256 `56fb9a61...`, `data/manifests/m5_sft_traces_v24.json`; the file stays local). **It is a documented exception (D84): v2.4 failed the 100-trace audit** (answer follows 93, relations correct 86, limit 95 each). v1 and v2 stay frozen as references, are not used for SFT and are not merged.
-4. M6: the owner gave the go for code, tests and a smoke test only (D86). The full SFT runs need a separate go. M7 code may be written and tested before M6 is accepted, after M6 and after the owner has sent the review findings. No M7 training before M6 is accepted.
-5. **Limitation for every report and the paper: no claim that the model's explanations are reliable.** Every arm starts from the same SFT model for a given seed, so the comparison between arms does not depend on which arm got the flawed traces. It is still possible that the flaw interacts with a reward; this design cannot show that.
-
-## 5. Comparison SFT run (plan D85; choice rule approved by the owner, D86; the full runs need a separate go)
-
-**Question.** Do the teacher's explanations help, given that some of them are wrong? One extra SFT run answers it.
-
-| | Run T (default) | Run Q (comparison) |
+| | Before | Now |
 |---|---|---|
-| Prompts and answers | v2.4 | the same 2,702 rows, same order |
-| Reasoning | the teacher's text | built by code: a verbatim quote plus the official ID name |
-| Settings and seed | M6 settings, seed 42 | identical |
+| KL term | beta 0.02 | beta 0 in all arms, with a test |
+| Pruning | drop prompts with 0 of 8 or 8 of 8 right | drop only 8 of 8 |
+| Arms | B', B'', C | B', C and a new control R; B'' only on a condition |
+| Seeds | 3, and 2 more after a null result | 5, fixed now |
+| Main comparison | three tests on Dev-Accept, seed by seed | one test on the sealed holdout at M10, then one more only if it succeeds |
+| Prompts per step | sweep over 8, 16, 32 | 8, no sweep |
+| Dev-Accept | final comparison | go or no-go only |
 
-**How code builds the reasoning** (exact rule: `docs/m6_quote_rule.md`)**.** `The text says: "<quote>". This matches <ID>, <official name>.` No other sentence, no relation between IDs, no model call.
-- Quote: the longest run of words that the description shares with the teacher's think block, copied from the description. If it has fewer than 4 words (280 of 2,702 rows), the first sentence of the description, cut at 30 words.
-- Name: from the pinned ATT&CK v17.1 and CWE 4.17 files.
-- For 531 of the 1,238 prompts with two rows, both rows get the same quote and so the same text. Both stay, so that each prompt has the same weight and the number of steps is equal.
-- The rule and its code are hashed and tested on made-up sentences before the set is built.
+## 1. Arms
+Only the credit for a wrong but valid ID differs. An exact ID earns 1.0 and an invalid one -0.5 in every arm, and the format and brevity terms are the same.
 
-**Data for the choice.** The validation set only. **Dev-Select only (250 items; owner, D86).** Dev-Accept stays untouched for the comparison between arms. No benchmark, no sealed pool.
+| Arm | Credit for a wrong but valid ID | Runs |
+|---|---|---|
+| **B'** | 0 | 5 seeds |
+| **C** | 0.5 parent, 0.4 child, 0.15 sibling, 0.05 shared tactic or category, else 0 | 5 seeds |
+| **R**, new control | C's values at C's rates, given without looking at the ontology | 5 seeds |
+| B'' | 0.5 parent or child, else 0 | 5 seeds, only if section 3 says so |
+| C1: C without SFT, 1,000 steps | as C | 1 seed (42) |
+| C2: C without the brevity term | as C | 1 seed (42) |
 
-**Choice rule (approved, D86).**
-1. Measure: exact match with the gold ID per item, averaged over the generations of that item, with the same sampling settings and seeds for both runs.
-2. Difference Q minus T, paired by item, 95% interval from the paired bootstrap (`src/ctirl/eval/stats.py`, 1,000 resamples, seed 42).
-3. **v2.4 stays unless the lower end of that interval is above 0** and the format validity of Q is not more than 1 point below T.
-4. Any other result, a tie included, keeps v2.4. No third variant, no second try with another quote rule.
-5. If Q wins, all three seeds of Model A are trained on the Q set.
+**Why R.** C differs from B' in two ways: more answers earn something, and what they earn follows the ontology. R has the first and lacks the second. If C beats B' but not R, partial credit helped and the ontology is not shown to matter.
 
-**Reported for both, not part of the choice:**
-- format validity;
-- rate of false relations in the outputs: outputs with at least one relation claim that is false in the pinned graph, as a share of all outputs and of the outputs that state a relation. It uses the existing code checks (D73, D74, D76, D77) plus "broader" or "parent" for an ID with no children. That last check is new, so it is hashed and read by hand first. The code cannot read every sentence, so the rate is a lower bound. Q should be near 0 by construction;
-- accuracy by family and by leaf or parent-level label, and the length of the think block.
+**How R pays.**
+1. Take Model A's rollouts on the kept prompts. Per family, count how often C pays 0.5, 0.4, 0.15, 0.05 and 0 for a wrong but valid answer. These rates are fixed before training.
+2. SHA-256 of prompt ID, answer ID and training seed gives a number from 0 to 1. It picks the credit according to the rates.
+3. So the same prompt, answer and seed always get the same credit, another seed gives another assignment, and no graph is used beyond the check for a valid ID.
 
-**Limits, stated before the run.**
-- **No clear difference does not prove that the reasoning errors are harmless.** The M6 report must say this.
-- One seed. The interval covers the choice of items, not the variation between SFT runs.
-- 250 items find only a large difference: if the two runs disagree on 20% of the items, the difference must be about 5.5 points. With all 500 validation items it would be about 4 points.
-- Q gives much shorter reasoning. If Q wins, the GRPO runs start from short outputs, which changes their length and time figures.
+## 2. The same in every arm
+- **Start:** Model A, the seed-42 model of the SFT set chosen under D87. One Model A for all GRPO seeds.
+- **Prompts:** the GRPO pool without the 1,000 SFT-choice prompts, pruned once with Model A (8 samples per prompt, only prompts with 8 of 8 right are dropped), then frozen with a hash. `scripts/open_pools.py` is the only way to these prompts and refuses to give them out without the SFT-choice list.
+- **Settings:** 500 steps, 8 prompts per step, 6 answers per prompt, learning rate 1e-5, at most 1,024 new tokens, Dr. GRPO loss, no reward scaling, sampling as in the evaluation. No sweep, and no tuning per arm.
+- **beta 0.** No arm is pulled towards the untrained model. The test has three parts, and no run starts before it passes:
+  1. every arm's trainer has beta 0 and no reference model;
+  2. on a fixed batch the loss and the gradient stay the same when the reference log-probabilities are replaced by wrong ones, and they do change with beta 0.02, so the test is able to fail;
+  3. the first logged steps show no KL loss and no scoring pass for a reference.
+- **Seeds: 42, 1337, 80085, 7 and 2024.** None is added or dropped after a result is known. For a given seed all arms see the same prompts in the same order.
 
-**Cost.** About 0.3 h of SFT (assumed) and about 0.5 h to evaluate both runs on Dev-Select. No paid calls.
+## 3. Checks on Model A's rollouts, before any training
+| Check | Rule | Result |
+|---|---|---|
+| Prompts kept | below 3,000: stop and ask | *open* |
+| R against C, per answer | for each seed, the share of wrong valid answers with credit within 3 points of C, and the mean credit within 10% | *open* |
+| R against C, per group of 6 | reported, no limit (see below) | *open* |
+| B'' | runs only if its advantages correlate with those of C below 0.95: total reward, groups of 6, kept prompts, mean of 20 draws (`scripts/m7_advantages.py`) | *open* |
+
+**R cannot match C in everything.** In C the credits cluster: on some prompts most wrong answers earn something, on others none do. The hash spreads them evenly. On the teacher's saved answers (a proxy: 1,092 SFT-pool prompts that are not always right, ID term only):
+
+| | C | R, five seeds | B' |
+|---|---|---|---|
+| Wrong valid answers with credit | 55.2% | 53.4 to 56.1% | 0% |
+| Mean credit | 0.165 | 0.156 to 0.166 | 0 |
+| Groups of 6 without reward variance | 42.6% | 36.3 to 37.5% | 50.6% |
+| Mean absolute advantage | 0.152 | 0.168 to 0.173 | 0.179 |
+
+So R gives a signal in somewhat more groups than C, and a slightly larger one. If C still beats R, density cannot be the reason.
+
+## 4. Order and stop rules
+1. M7 code and its tests: beta 0, R, pool exclusion, answer-type logging, exact resume (20 steps against 10 + stop + 10).
+2. A short timing run with real prompts (D13). It replaces the time estimates in section 8.
+3. Seed 42 for B', C and R. Then one check:
+   - **Stop only if no arm has moved from Model A.** An arm has moved if its answers on Dev-Select differ from Model A's by more than a second sample of Model A does (95% paired bootstrap interval of the excess above 0).
+   - The script prints only "moved" or "not moved" for each arm. It prints no accuracy, so **which arm leads cannot play a role.**
+4. The other four seeds, one seed at a time, all arms of a seed before the next seed. Then C1 and C2.
+5. **Dev-Accept once, for go or no-go to M10.** Go if every final model has at least 95% valid format, and neither B' nor C is clearly worse than Model A (interval over seeds and items not entirely below 0). C minus B' is not computed there. No-go means stop and ask.
+
+## 5. Tests at M10
+**Measure:** exact match with the gold ID at 4,096 tokens, mean of 5 answers per item, on the 1,750 items of the sealed holdout. They are opened once.
+
+**Interval:** one 95% interval over the 5 seeds and the 1,750 items together (`crossed_interval` in `src/ctirl/eval/stats.py`), differences paired by seed and item.
+
+1. **Primary: C against B'.** C wins if the lower end is above 0.
+2. **C against R, only if C wins the first test.** Same rule. Testing in this order keeps the chance of any false claim at that of one test.
+
+| Result | What may be claimed |
+|---|---|
+| C beats B' and R | credit that follows the ontology helps |
+| C beats B', not R | partial credit helps; the ontology is not shown to matter |
+| C does not beat B' | no gain shown |
+
+Everything else is descriptive: single seeds, each family, B'', C1, C2, the temporal split and the public benchmarks.
+
+## 6. Power
+Simulated with the reviewer's `scripts/m7_power.py`: 1,750 items, 5 seeds, interval over seeds and items, item variance 0.15. Chance that a true gain is found:
+
+| True gain | seeds spread by 1.0 point | **1.5 points (assumed)** | 2.5 points |
+|---|---|---|---|
+| 0 points (false claim) | 2.0% | **2.3%** | 2.5% |
+| 1 point | 24% | **16%** | 10% |
+| 2 points | 69% | **49%** | 25% |
+| 3 points | 95% | **81%** | 48% |
+| 5 points | 100% | **99.5%** | 87% |
+
+- The plan can find a gain of 3 points or more. **At the assumed spread a true gain of 1 or 2 points is more likely missed than found**, and "no gain shown" must be reported that way.
+- Both tests succeed less often than one. If C is truly 3 points better than B' and than R, that chance is at least 62%.
+- The old plan (250 items, 3 seeds) found a 3-point gain with a chance of 19%, or 47% with its extra-seed rule.
+- The spread between GRPO seeds is an assumption. The simulation is repeated once two seeds are trained; the number of seeds does not change.
+
+## 7. Logged per arm
+- **Answer types:** shares of exact, parent, child, sibling, unrelated and invalid answers, in training and on Dev-Select every 100 steps. This shows whether an arm drifts to parent IDs, which can pay under C and B'' and never under B'.
+- Reward terms separately, share of groups without reward variance, mean absolute advantage, gradient norm, answer length, format validity, entropy, 4-gram repetition.
+- The highest- and lowest-paid answers at each checkpoint, some of them read by hand.
+
+## 8. GPU time
+One job at a time. The upper figure uses the profile of M1 (110.5 s per step, with every prompt and answer at full length). Real prompts have 140 tokens on average and Model A's answers about 60 to 140, so the likely figure is much lower. **It is a guess from token counts until the timing run.**
+
+| Item | Upper | Likely |
+|---|---|---|
+| B', C and R, 5 seeds each (15 runs of 500 steps) | 231 h | 35 to 60 h |
+| C1 (1,000 steps, long answers because it has no SFT) | 31 h | 31 h |
+| C2 (500 steps) | 15 h | 2 to 4 h |
+| Dev-Select at 5 checkpoints and Dev-Accept once, 17 models | 5 h | 5 h |
+| Resume test and timing run | 1 h | 1 h |
+| **Total** | **283 h (12 days)** | **about 75 to 100 h (3 to 4 days)** |
+| B'', if it runs | +78 h | +12 to 20 h |
+
+The old plan had 213 h. The sweep (14 h) is gone; R and two more seeds are new.
+
+## 9. Limits
+- **The holdout is not a clean Phase 2 test.** Phase 2A trains on it, and M10 will have used it. Phase 2 needs another test set, or a part of the holdout reserved before M10.
+- One Model A: the interval covers GRPO seeds and items, not the spread between SFT runs.
+- R matches C on Model A's answers. The match can drift as the arms train; the logged answer types will show it.
+- Without a KL term a model may drift further from Model A. Format validity and answer length are watched, and Dev-Accept is the gate.
+- v2.4 failed its audit (D84), and the quote set gives no argument for its answers. **No claim that the model's explanations are reliable**, whichever set wins.
+- SFT-choice may have near-duplicates among the training prompts. It is not a test set for these models.
+
+## 10. For the owner to decide
+1. **Approve this plan**, or change it.
+2. **One Model A for all seeds?** I read D87 that way. The other choice is one Model A per seed: two more SFT runs (about 30 minutes), and the result would then also cover the spread between SFT runs. Pruning and R's rates would still come from the seed-42 model.
+3. **Prompts over the 1,536-token limit.** 13 of the 6,000 are longer (the longest has 2,706 tokens). I propose to leave them out of the pruned pool rather than cut them.
+4. The limits I had to choose: 3 points and 10% for R (section 3), the definition of "moved" (section 4), and 95% format validity for the go (section 4).
