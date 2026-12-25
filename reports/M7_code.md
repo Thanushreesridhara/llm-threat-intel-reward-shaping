@@ -25,7 +25,7 @@ A later line with `WITHDRAWN: go for the M7 GRPO runs` takes it back. The M7 scr
 
 | | Step | Needs | Command |
 |---|---|---|---|
-| 1 | Settled in D99. `GRPO_SAMPLING` is at temperature 0.6 (D100). Still to do: a row in the fixed form | "Model A is v24_42". D99 itself has reasons in it, so the scripts do not count it | |
+| 1 | Settled in D99. `GRPO_SAMPLING` is at temperature 0.6 (D100). Done | "Model A is v24_42": D101. D99 itself has reasons in it, so the scripts do not count it | |
 | 2 | Pruning rollouts, GPU | step 1 | `nohup setsid bash scripts/m7_prune.sh >> logs/m7_prune.log 2>&1 &` (new samples, seed 1000, D100; started again, it goes on where it stopped) |
 | 3 | Checks of section 3 of the plan, CPU. Picks the version of R and says whether B'' runs | step 2 | `scripts/m7_pool.py outputs/m7/prune --model-a <decision of step 1>` |
 | 4 | Freeze the pruned prompts and R's file, then commit the manifest | "freeze the pruned GRPO pool" | the same with `--freeze <decision>` |
@@ -118,10 +118,10 @@ The resume test cannot ask for identical weights: on this GPU two equal calls gi
 - **The script stops before seed 42 too,** because the number of seeds has to be committed first.
 - **Changed code holds up or stops M7,** as section 3 says. While M7 runs, no other chat may edit `src/` or the M7 scripts.
 
-**Mine, to correct if wrong, about the fixes:**
+**My choices about the fixes, accepted by the owner on 2026-12-25, with one change to come:**
 - **How M7 goes on after weights that are not finite.** I added one more approval, "go on with M7 after weights that are not finite in C_42", with the name of the run. Without it, only a change of the code could answer the stop, and that change would itself stop M7. The arm then has no answers, counts as not moved, and counts as wrong on every item.
-- **The plan still says** (section 4) that such a run is "reported and counted". That now happens only after the owner has decided. I did not change the plan.
-- **After a stop because of the log-probability gap** the same command goes on from the last checkpoint. Nothing blocks it, so look at the reason first.
+- **The plan now says the same** (section 4): such a run stops and asks the owner first. It is then reported and counted, and never repeated or dropped because of its result.
+- **To be changed: after a stop because of the log-probability gap** the same command still goes on from the last checkpoint, and nothing blocks it. The owner wants this to need its own approval row as well (section 8).
 - **2% for the loss** is my choice. The review asked for a judged loss and named no limit.
 
 **Mine, about the go or no-go and the order:**
@@ -141,8 +141,9 @@ The resume test cannot ask for identical weights: on this GPU two equal calls gi
 - **After any change** of code, settings, packages or prompts, the GPU checks have to run again.
 
 ## 8. Open
-- **The approvals of section 1.** None of them stands in the fixed form yet.
-- **False relations per arm (D99)** are not computed by any M7 script yet. They are to be reported only after the last training run.
+- **The approvals of section 1.** Only the one for Model A stands in the fixed form (D101). It approves nothing else.
+- **A stop for the log-probability gap must need its own approval row** before the run goes on (owner, 2026-12-25). Not built yet: it waits for the reviewer's recheck, and then everything is fixed together. It has to be in before the GPU checks, because it changes the hashed training code.
+- **A separate script for the false relations per arm (D99)**, outside the hashed training code, needed before M10. No M7 script computes them yet. They are reported only after the last training run.
 
 ## 9. Files and SHA-256
 Rules, written before any run:

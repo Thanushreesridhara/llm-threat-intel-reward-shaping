@@ -95,7 +95,8 @@ The limits are checked for all ten seeds, because the number of seeds is decided
 **When a run goes wrong**
 - A crashed run is resumed from its last checkpoint.
 - A finished run is never repeated because of its result.
-- A run that diverges is reported and counted: its last-step model enters every test like the others. If its weights are no longer finite numbers, all its answers count as wrong.
+- A run that diverges is reported and counted: its last-step model enters every test like the others.
+- **A run whose weights are no longer finite numbers stops M7, and the owner is asked first** (owner, 2026-12-25, before any M7 run). It is then reported and counted, and all its answers count as wrong. It is never repeated or dropped because of its result.
 
 ## 5. Tests at M10
 **Measure:** exact match with the gold ID at 4,096 tokens, mean of 5 answers per item, on the 1,750 items of the sealed holdout. They are opened once.
@@ -186,5 +187,7 @@ The old plan had 213 h for M7.
 **Settled by the owner on 2026-12-25 (D99):** Model A is the v2.4 model with seed 42, and training samples at 0.6 in all arms.
 
 **Open now:** the results of section 3, then the reviewer's check of `scripts/m7_pool.py` before the pool is fixed. Rollouts of three options exist for information only ([M6.md](M6.md), section 8; D96, D98); they fill no *open* cell of this plan.
+
+**Open, before M10:** a separate script for the false relations per arm (section 7). It stays outside the hashed training code, so adding it does not stop M7.
 
 **Open, before M10:** B2's three examples show the CTIBench answer format, not the format of the holdout prompts. Either B2 runs on the holdout with these examples, or it gets examples in the right format, written without looking at any test item.

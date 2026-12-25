@@ -1,6 +1,6 @@
 # Handoff for a new chat (2026-12-25, evening)
 
-Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last rows of `DECISIONS.md` (D84 to D100), `reports/M6.md`, `reports/M7_plan.md`, `reports/M7_code.md`.
+Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last rows of `DECISIONS.md` (D84 to D101), `reports/M6.md`, `reports/M7_plan.md`, `reports/M7_code.md`.
 
 ## Where the project stands
 - **M0 to M4: done.** M4 is frozen (tag `m4-freeze`, on the remote too). The backup of the ID lists is in the `backups` folder of the home directory, on the same disk as the repository.
@@ -15,12 +15,12 @@ Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last 
 - It takes the 5,987 prompts of at most 1,536 tokens, 8 new answers each (seed 1000), in 12 blocks of up to 500, about 3.5 minutes per block. Saved blocks are in `outputs/m7/prune/chunks` and are not made again. The log ends with "DONE".
 - **Next step after "DONE", CPU:** the checks of the plan, section 3:
   `scripts/m7_control_r.py outputs/m7/prune/grpo-train.jsonl --pool grpo --cut-tokens 1024` (both versions of R, and which one the rule picks) and
-  `scripts/m7_advantages.py outputs/m7/prune/grpo-train.jsonl --gold-field gold --where mode=sampled --cut-tokens 1024` (row "not always exact": B'' against C). `scripts/m7_pool.py outputs/m7/prune --model-a <decision>` makes the same checks, but needs the owner's short row for Model A first.
+  `scripts/m7_advantages.py outputs/m7/prune/grpo-train.jsonl --gold-field gold --where mode=sampled --cut-tokens 1024` (row "not always exact": B'' against C). `scripts/m7_pool.py outputs/m7/prune --model-a <decision>` makes the same checks; the decision is D101, the owner's short row for Model A.
   Fill the open cells of the plan, report, stop.
 - **The pool is not to be fixed yet.** That waits for the reviewer's check of `scripts/m7_pool.py` and the owner's go.
 
 ## Waiting for the owner
-1. The short approval rows in the fixed form that the M7 scripts accept (`reports/M7_code.md`, section 1), first the one for Model A. Only the owner gives them; D99 does not count for the scripts, because it holds reasons. SFT-choice has been used twice. A third use needs the owner's word again.
+1. The short approval rows in the fixed form that the M7 scripts accept (`reports/M7_code.md`, section 1). Only the owner gives them. The one for Model A is there (D101) and approves nothing else. SFT-choice has been used twice. A third use needs the owner's word again.
 2. The go for GRPO training, after M6 is accepted.
 3. Before M10: which examples B2 gets on the holdout (`reports/M7_plan.md`, section 10).
 
@@ -37,8 +37,11 @@ The gradients of the float16 check in `outputs/m6/precision` (7.8 GB) can be del
 
 ## Next work
 1. Finish the pruning rollouts and report the checks of section 3 (above).
-2. The reviewer checks `scripts/m7_pool.py`. Then the owner decides on fixing the pool.
-3. `reports/M7_code.md`, section 1, lists every later step, its command and the owner's row that the scripts look for in `DECISIONS.md`. Use one GPU job at a time.
+2. **The reviewer rechecks the M7 code** (`5154a5f`: the six findings of the review of `56a72f9`), `scripts/m7_pool.py` included. No M7 code changes before that.
+3. **Then fix everything together:** what the recheck finds, and the change that the owner has asked for: a stop for the log-probability gap needs its own approval row before the run goes on. Today the same command simply goes on from the last checkpoint. Tests that fail on the old code come first.
+4. The owner decides on fixing the pool.
+5. Before M10: a separate script for the false relations per arm (D99), outside the hashed training code.
+6. `reports/M7_code.md`, section 1, lists every later step, its command and the owner's row that the scripts look for in `DECISIONS.md`. Use one GPU job at a time.
 
 **The sampling of GRPO training has one place: `GRPO_SAMPLING` in `scripts/open_pools.py`** (temperature 0.6, D99). Pruning and the M7 scripts read it from there.
 
