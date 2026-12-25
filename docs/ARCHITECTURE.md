@@ -21,7 +21,7 @@ The research reasoning stays in its own documents. Read them for the why:
 | M3 | Evaluation harness, baselines B1 and B2, reference model | done ([reports/M3.md](../reports/M3.md)) |
 | M4 | Data layer, dedup, five pools, freeze | done, frozen, tag `m4-freeze` ([reports/M4.md](../reports/M4.md)) |
 | M5 | Teacher traces | closed with an exception: the set for SFT is v2.4, frozen although it **failed** the 100-trace audit (D84, [reports/M5_v2.md](../reports/M5_v2.md)). Earlier: pilot ([reports/M5_pilot.md](../reports/M5_pilot.md)), arm B run ([reports/M5_full.md](../reports/M5_full.md)), v1 ([reports/M5_freeze.md](../reports/M5_freeze.md)) |
-| M6 | Model A (supervised fine-tuning) | **planned** |
+| M6 | Model A (supervised fine-tuning) | six models trained and compared; the choice of Model A waits for the owner (D92) |
 | M7 | Control arms B' and B'' (GRPO) | **planned** |
 | M8 | Model C (GRPO with the ontology reward) | **planned** |
 | M9 | Ablations C1 and C2 | **planned** |
@@ -47,10 +47,10 @@ flowchart TD
     SRC["Sources<br/>ATT&CK v17.1 STIX, CWE 4.17, NVD snapshot"] --> DEDUP["Dedup gate<br/>stage 1 keys, stage 2a MinHash, stage 2b embeddings at 0.85"]
     DEDUP --> POOLS["Five frozen pools (M4)<br/>holdout, temporal, validation, SFT, GRPO"]
     POOLS -->|"SFT pool, 2,000 prompts"| TEACH["Teacher traces (M5)<br/>cascade in section 8"]
-    TEACH -->|"kept traces"| SFT["Model A: supervised fine-tuning (M6, planned)"]
+    TEACH -->|"kept traces"| SFT["Model A: supervised fine-tuning (M6, choice open)"]
     SFT --> PRUNE["Hardness pruning of the GRPO pool<br/>with Model A (start of M7, planned)"]
     POOLS -->|"GRPO pool, 7,000 raw items"| PRUNE
-    PRUNE --> GRPO["Dr. GRPO from Model A (planned)<br/>B', B'', C, plus C1 and C2"]
+    PRUNE --> GRPO["Dr. GRPO from Model A (planned)<br/>B', C and control R, plus C1 and C2"]
     REW["Reward functions (built, M2)<br/>format + ID term + brevity"] --> GRPO
     POOLS -->|"validation pool, 500"| DEV["Dev-Select and Dev-Accept<br/>all decisions (planned use)"]
     GRPO --> DEV
@@ -76,9 +76,10 @@ Notes on the diagram:
 | `src/ctirl/eval/` | Task loaders, scoring, paired bootstrap, safety and CyberSOCEval scorers, frozen entity list |
 | `src/ctirl/data/prompts.py` | Student prompt and teacher system prompts |
 | `src/ctirl/utils/pins.py` | Pinned model identifiers |
-| `src/ctirl/train/`, `src/ctirl/rsi/` | Empty packages. Training code is **planned** |
+| `src/ctirl/train/` | SFT (`sft.py`) and GRPO (`grpo.py`). The GRPO code is tested on the CPU only and has trained nothing ([reports/M7_code.md](../reports/M7_code.md)) |
+| `src/ctirl/rsi/` | Empty package |
 | `scripts/` | Download, dedup, pool, freeze, evaluation and M5 scripts |
-| `tests/` | 167 tests pass (`.venv/bin/python -m pytest -q`) |
+| `tests/` | 462 tests pass (`.venv/bin/python -m pytest -q`) |
 | `data/manifests/` | Hash manifests and count files (committed) |
 | `data/PROVENANCE.md` | Pinned versions, URLs and hashes |
 
@@ -234,7 +235,7 @@ Draw order: holdout, temporal, validation, SFT, GRPO. The seed is 42.
 | temporal | 600 | Sealed. Tests newer CVEs and the changed ATT&CK taxonomy. Scored strict v19/v20 and crosswalk-mapped |
 | validation | 500 | Dev-Select (250) and Dev-Accept (250). All decisions use this pool |
 | SFT | 2,000 | Source of teacher-trace prompts |
-| GRPO | 7,000 | Raw candidate pool. Model A prunes it to 3,000-4,000 medium-hard prompts (**planned**) |
+| GRPO | 7,000 | Raw candidate pool. 1,000 of them form SFT-choice and stay out of all GRPO training (D87). Model A prunes the rest: only prompts with 8 of 8 right answers are dropped (D88, D90, **planned**) |
 
 The temporal pool has 3 items per technique (4 for new techniques) and 4 per CWE. The other pools have a cap of 3% of the pool per CWE and per technique.
 
@@ -402,22 +403,22 @@ Reports after the run:
 - The 50-trace audit (**planned**): 50 random kept traces, seed 42, about half NVD and half ATT&CK. The checklist has six points: grounded in the prompt text, the answer follows from the reasoning, no hint of the gold label before it is derived, no copy of the instruction, readable and not repetitive, and within the length cap. The report gives a count per criterion with a 95% interval.
 - The input-only EPI distribution of kept traces, with a proposed threshold that nobody applies yet.
 
-## 9. Training design (all planned)
+## 9. Training design
 
-Nothing in this section has run. The M1 smoke run used synthetic prompts and a toy reward.
+SFT has run ([reports/M6.md](../reports/M6.md)). No GRPO training has run. The M1 smoke run used synthetic prompts and a toy reward.
 
 Model A (M6):
 - 4-bit NF4 with double quantisation, bf16 compute, LoRA r=16, alpha=32, dropout 0, all seven projection modules.
-- Paged AdamW 8-bit, learning rate 2e-4 with 0.05 warmup and a cosine schedule, 2 epochs, sequence length 2,048, micro-batch 1, gradient accumulation 16. Seed 42 first.
+- Paged AdamW 8-bit, learning rate 2e-4 with 0.05 warmup and a cosine schedule, 2 epochs, sequence length 2,688 (D87), micro-batch 1, gradient accumulation 16. Two trace sets, each with seeds 42, 1337 and 80085.
 - Traces must fit inside the 1,024-token training limit. The target is at most about 800 tokens.
 
-GRPO arms (M7, M8, M9):
-- Settings: learning rate 1e-5, beta 0.02, G=6, max prompt 1,536, max completion 1,024, micro-batch 1, gradient accumulation 8, 500 steps.
+GRPO arms (M7, M8, M9), as approved in [reports/M7_plan.md](../reports/M7_plan.md) (D91, planned):
+- Settings: learning rate 1e-5, beta 0 (no KL term), G=6, 8 prompts per step, max prompt 1,536, max completion 1,024, 500 steps. The last step is the final model.
 - `loss_type="dr_grpo"` and `scale_rewards="none"`. The M1 smoke run used both.
-- B', B'' and C share the same initial model, prompt order, hyperparameters and seeds (42, 1337, 80085 where the budget allows). Only the reward differs.
+- B', C and the control R share the same initial model, prompt order, hyperparameters and seeds. Only the reward differs. B'' runs only if its advantages differ enough from those of C.
+- Ten seeds if a run takes 5 hours or less, otherwise five. This is decided once, after a timing run.
 - C1 is Qwen3-4B without SFT, for 1,000 steps. C2 is Model C without the brevity term.
 - The team logs reward components, KL, mean |A_i|, gradient norm, completion length, entropy, 4-gram repetition and the share of groups with zero reward variance. It also dumps top and bottom completions and reads some for reward hacking.
-- The prompts per step and the seed plan need the owner's approval.
 - An exact-resume test must pass before the GRPO runs: 20 steps straight against 10 steps, resume, 10 steps.
 - A slow C1 caused by truncation or format failures is a result to report. The team does not fix it by changing the setup.
 
@@ -429,7 +430,7 @@ GRPO arms (M7, M8, M9):
 - Phase 2B needs a relative-step rule for the ontology weights. The 0.10 minimum step makes `w_tactic` (0.05) impossible to lower. The team proposes the rule at M15 before it implements anything.
 - Sealed pools are evaluated once more at the end of Phase 2, on archived checkpoints.
 - M10 also reports accuracy split by gold label type: parent-level (the label has children in the pinned graph) or leaf. The split is per family and per system (D72). It matters because the SFT traces cover broad labels less well.
-- The M7 plan (seeds, prompts per step, wall-clock time) is a proposal in [reports/M7_plan.md](../reports/M7_plan.md). It waits for the owner's approval.
+- The primary test is C against B' on the holdout, then C against R only if C wins (D91). Model A, B1 and B2 are reported beside them.
 
 ## 11. Rules that bind every step
 

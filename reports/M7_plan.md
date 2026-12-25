@@ -76,7 +76,7 @@ The limits are checked for all ten seeds, because the number of seeds is decided
 | Mean absolute advantage | 0.152 | 0.168 to 0.173 | 0.149 to 0.154 | 0.179 |
 | Within the limits | | yes | **no** (worst seed: 5.0 points, 15%) | |
 
-- The even version spreads the credits, so more groups have a signal than in C. The clustered version overshoots: a donor whose wrong answers all earn the same makes the whole group equal.
+- The even version spreads the credits, so more groups have a signal than in C. The clustered version overshoots: a donor whose wrong answers all earn the same gives every wrong answer of the prompt the same credit.
 - The clustered version also pays too much here. Prompts with few wrong answers earn more credit per answer, and they are picked as donors as often as the others.
 - **What this means for C against R:** the even version has more signal than C, so if C still beats it, the amount of signal is not the reason. The clustered version has less, so there it could be part of the reason.
 

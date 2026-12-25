@@ -1,0 +1,78 @@
+{
+ "what": "six SFT models of D87 and the result of the choice rule; hashes and numbers only",
+ "models": {
+  "v24_42": {
+   "data_sha256": "56fb9a61036db868c631341901a0cad4288f59c815e03842774a20d1fc477ffa",
+   "config_hash": "ea7e4403d859",
+   "steps": 338,
+   "adapter_sha256": "ba211efbadcc357b43c8f612112fc37ef2d3697095514a23b7bac3fadb0e5c6b",
+   "sft_choice_answers_sha256": "ec278cb857c0b22d717abf7977cb066992cd9e79348ed2b09fb77b389a8b9771"
+  },
+  "v24_1337": {
+   "data_sha256": "56fb9a61036db868c631341901a0cad4288f59c815e03842774a20d1fc477ffa",
+   "config_hash": "c0b42adbb716",
+   "steps": 338,
+   "adapter_sha256": "1384ac60104c1f52bcbedd45f6a74ee69fc481bee87e0ab471a066413e9f0bbb",
+   "sft_choice_answers_sha256": "f4a803ec24a2a7b59edced635722e3b7e648ad0b9c6909498345f39febb17e82"
+  },
+  "v24_80085": {
+   "data_sha256": "56fb9a61036db868c631341901a0cad4288f59c815e03842774a20d1fc477ffa",
+   "config_hash": "290496b0dd13",
+   "steps": 338,
+   "adapter_sha256": "e39ee542fea0f9aa6533044c907ae8b13fceb3da36ee89523b8c8018cc3e39c2",
+   "sft_choice_answers_sha256": "73f08717020baf39a497d435c534e6f6b530e92e944e91fb1329f17e586a881b"
+  },
+  "quote_42": {
+   "data_sha256": "2b53301ac7b14a9234531e31c8baeb1b7b18ce0e31bf7b7e559b8f1e9bc31305",
+   "config_hash": "ccde200e818e",
+   "steps": 338,
+   "adapter_sha256": "2986f7d5355038da69410597ab6d6619899cbb9173d91c2c16b91a303ce7163e",
+   "sft_choice_answers_sha256": "c5e53216f2c6903adeb01106efcff0ed54714bc8c10c590bf371f96a100dacbd"
+  },
+  "quote_1337": {
+   "data_sha256": "2b53301ac7b14a9234531e31c8baeb1b7b18ce0e31bf7b7e559b8f1e9bc31305",
+   "config_hash": "64d74548be2b",
+   "steps": 338,
+   "adapter_sha256": "1874c1e0cbc9eb903e4e4c88f78267c9c95be4c2d07bbf9bbf1c4966fc572c53",
+   "sft_choice_answers_sha256": "4145c4ce213edc9ae613ff4bdadfe34ed0f01efc5612a88b4ae4f55ad26c485c"
+  },
+  "quote_80085": {
+   "data_sha256": "2b53301ac7b14a9234531e31c8baeb1b7b18ce0e31bf7b7e559b8f1e9bc31305",
+   "config_hash": "f7ee09e19110",
+   "steps": 338,
+   "adapter_sha256": "d2483dcd386138f3f83d8e5c8a39efd83058111b481f91ce2752792f84e6bf94",
+   "sft_choice_answers_sha256": "097ef171676e551d400f6189964e20c059ef8990bfd9395e26e1bd68af8f7016"
+  }
+ },
+ "dev_select_answers_sha256": {
+  "quote_42_dev": "fe4f35851dad5388d0794414ea7312c4b4ba34d059dfe0d655372808b5d91076",
+  "b1_dev": "0426e6aa89753579d65147062f846bfa6b5d79881d19123f028681d1727d7d0b"
+ },
+ "choice": {
+  "decided_by": "accuracy",
+  "winner": "quote",
+  "clear": false,
+  "why_not_clear": [
+   "quote wins but has clearly fewer prompts with mixed right and wrong answers"
+  ],
+  "format_points": 0.05333333333332746,
+  "barred": null,
+  "quote_minus_v24": {
+   "exact": {
+    "delta": 0.02793,
+    "ci_low": 0.01193,
+    "ci_high": 0.04393
+   },
+   "false_relation": {
+    "delta": -0.14753,
+    "ci_low": -0.16121,
+    "ci_high": -0.13385
+   },
+   "mixed": {
+    "delta": -0.13033,
+    "ci_low": -0.15345,
+    "ci_high": -0.10721
+   }
+  }
+ }
+}

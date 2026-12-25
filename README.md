@@ -4,7 +4,7 @@ Research code for one question: does rewarding a small language model by **dista
 
 The setting is GRPO reinforcement learning with verifiable rewards on `Qwen/Qwen3-4B`, on a single 16 GB consumer GPU. The compared arms differ only in the reward.
 
-**Status:** early. No research model has been trained and there are no results yet. Progress is written up per milestone in `reports/`, and choices are logged in `DECISIONS.md`.
+**Status:** early. The first supervised models are trained (M6). No reinforcement learning has run, and there are no final results yet. Progress is written up per milestone in `reports/`, and choices are logged in `DECISIONS.md`.
 
 ## Layout
 
