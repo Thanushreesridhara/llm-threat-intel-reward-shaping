@@ -43,10 +43,10 @@ Other items (do not depend on prompts per step):
 1. Seed plan: approved by the owner (D73). Extra seeds: only under the rule in section 1.
 2. Sweep: approved as above (B' only, 8 and 16, 32 only if 16 clearly helps).
 3. The SFT prompt decision is made (D73: the supported-ID wording). **SFT uses v2.4** (2,702 traces, 1,464 of 2,000 prompts, SHA-256 `56fb9a61...`, `data/manifests/m5_sft_traces_v24.json`; the file stays local). **It is a documented exception (D84): v2.4 failed the 100-trace audit** (answer follows 93, relations correct 86, limit 95 each). v1 and v2 stay frozen as references, are not used for SFT and are not merged.
-4. M6 has not started. It waits for the owner's go, and for the choice rule in section 5. M7 does not start before M6 is accepted.
+4. M6: the owner gave the go for code, tests and a smoke test only (D86). The full SFT runs need a separate go. M7 code may be written and tested before M6 is accepted, after M6 and after the owner has sent the review findings. No M7 training before M6 is accepted.
 5. **Limitation for every report and the paper: no claim that the model's explanations are reliable.** Every arm starts from the same SFT model for a given seed, so the comparison between arms does not depend on which arm got the flawed traces. It is still possible that the flaw interacts with a reward; this design cannot show that.
 
-## 5. Comparison SFT run (approved as a plan, D85; the choice rule is a DRAFT until the owner approves it; nothing has run)
+## 5. Comparison SFT run (plan D85; choice rule approved by the owner, D86; the full runs need a separate go)
 
 **Question.** Do the teacher's explanations help, given that some of them are wrong? One extra SFT run answers it.
 
@@ -56,15 +56,15 @@ Other items (do not depend on prompts per step):
 | Reasoning | the teacher's text | built by code: a verbatim quote plus the official ID name |
 | Settings and seed | M6 settings, seed 42 | identical |
 
-**How code builds the reasoning (draft).** `The text says: "<quote>". This matches <ID>, <official name>.` No other sentence, no relation between IDs, no model call.
+**How code builds the reasoning** (exact rule: `docs/m6_quote_rule.md`)**.** `The text says: "<quote>". This matches <ID>, <official name>.` No other sentence, no relation between IDs, no model call.
 - Quote: the longest run of words that the description shares with the teacher's think block, copied from the description. If it has fewer than 4 words (280 of 2,702 rows), the first sentence of the description, cut at 30 words.
 - Name: from the pinned ATT&CK v17.1 and CWE 4.17 files.
 - For 531 of the 1,238 prompts with two rows, both rows get the same quote and so the same text. Both stay, so that each prompt has the same weight and the number of steps is equal.
 - The rule and its code are hashed and tested on made-up sentences before the set is built.
 
-**Data for the choice.** The validation set only. Proposed: Dev-Select (250 items), so that Dev-Accept stays untouched for the comparison between arms. No benchmark, no sealed pool.
+**Data for the choice.** The validation set only. **Dev-Select only (250 items; owner, D86).** Dev-Accept stays untouched for the comparison between arms. No benchmark, no sealed pool.
 
-**Draft choice rule.**
+**Choice rule (approved, D86).**
 1. Measure: exact match with the gold ID per item, averaged over the generations of that item, with the same sampling settings and seeds for both runs.
 2. Difference Q minus T, paired by item, 95% interval from the paired bootstrap (`src/ctirl/eval/stats.py`, 1,000 resamples, seed 42).
 3. **v2.4 stays unless the lower end of that interval is above 0** and the format validity of Q is not more than 1 point below T.
@@ -77,10 +77,9 @@ Other items (do not depend on prompts per step):
 - accuracy by family and by leaf or parent-level label, and the length of the think block.
 
 **Limits, stated before the run.**
+- **No clear difference does not prove that the reasoning errors are harmless.** The M6 report must say this.
 - One seed. The interval covers the choice of items, not the variation between SFT runs.
 - 250 items find only a large difference: if the two runs disagree on 20% of the items, the difference must be about 5.5 points. With all 500 validation items it would be about 4 points.
 - Q gives much shorter reasoning. If Q wins, the GRPO runs start from short outputs, which changes their length and time figures.
 
 **Cost.** About 0.3 h of SFT (assumed) and about 0.5 h to evaluate both runs on Dev-Select. No paid calls.
-
-**Open for the owner:** (a) approve or change the choice rule; (b) Dev-Select only, or all 500 validation items; (c) the 1-point margin on format validity, which is my number.
