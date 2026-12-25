@@ -1,0 +1,316 @@
+"""M7: the pruned pool, both versions of R read from their file, owner decisions. Made-up rollouts; no GPU, no real prompt."""
+# ruff: noqa: E501
+
+import json
+import random
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+import tiny_grpo as tiny
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "scripts"))
+import m7_control_r as R  # noqa: E402, N812
+import m7_pool as P  # noqa: E402, N812
+
+ITEMS = tiny.items(60)
+
+
+def rollouts(right: int = 5) -> dict:
+    """8 answers for each prompt; the first `right` prompts are always right. Prompts differ in how often an answer earns credit."""
+    rng, out = random.Random(0), {}
+    for n, i in enumerate(ITEMS):
+        ids = tiny.ANSWERS[i["family"]]
+        picks = [ids[0]] * 8 if n < right else rng.choices(ids, weights=[2, 3 * (n % 2), 1, 1, 3, 1], k=8)
+        out[i["id"]] = (i["family"], i["gold"], [tiny.answer(x) for x in picks])
+    return out
+
+
+def git(root: Path, *args: str) -> None:
+    subprocess.run(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args], cwd=root, check=True, capture_output=True)
+
+
+@pytest.fixture
+def repo(tmp_path, monkeypatch):
+    """A scratch repository with a decision, and a pool of 60 made-up prompts behind open_pools.load."""
+    git(tmp_path, "init", "-q")
+    rows = [f"| D1 | {P.GO_FREEZE} | Owner |", f"| D2 | {P.GO_FREEZE} | Claude, for the owner's decision |", "| D3 | GRPO training still needs the owner's go | Owner / Claude |",
+            f"| D10 | x {P.GO_FREEZE} y | Owner / Claude |"]
+    (tmp_path / "DECISIONS.md").write_text("\n".join(rows) + "\n")
+    git(tmp_path, "add", "DECISIONS.md")
+    git(tmp_path, "commit", "-qm", "x")
+    monkeypatch.setattr(P.open_pools, "load", lambda task: {"grpo-train": ITEMS}[task])
+    monkeypatch.setattr(P, "MIN_KEPT", 50)
+    return tmp_path
+
+
+def test_only_a_committed_decision_of_the_owner_counts(repo):
+    assert P.approved("D1", P.GO_FREEZE, repo) and P.approved("D10", P.GO_FREEZE, repo)
+    assert not any(P.approved(d, P.GO_FREEZE, repo) for d in (None, "", "D2", "D3", "D4", "1", "D"))
+    (repo / "DECISIONS.md").write_text(f"| D4 | {P.GO_FREEZE} | Owner |\n")
+    assert not P.approved("D4", P.GO_FREEZE, repo)
+    git(repo, "commit", "-qam", "y")
+    assert P.approved("D4", P.GO_FREEZE, repo) and not P.approved("D1", P.GO_FREEZE, repo)
+    for path in ("m7_pool.py", "m7_grpo.py"):  # no decision so far says yes to anything that these scripts start
+        for words in re.findall(r'^GO_\w+ = "(.+)"$', (ROOT / "scripts" / path).read_text(), re.MULTILINE):
+            rows = [x for x in (P.committed("DECISIONS.md") or "").splitlines() if words in x]
+            assert not [x for x in rows if int(re.match(r"\| D(\d+) \|", x)[1]) <= 91]
+
+
+def decide(repo: Path, *rows: str) -> None:
+    with (repo / "DECISIONS.md").open("a") as f:
+        f.writelines(row + "\n" for row in rows)
+    git(repo, "commit", "-qam", "z")
+
+
+def sft_model(repo: Path, name: str) -> Path:
+    folder = repo / f"outputs/m6/sft/{name}/adapter"
+    folder.mkdir(parents=True)
+    (folder / "adapter_model.safetensors").write_bytes(name.encode())
+    (folder / "adapter_config.json").write_text('{"r": 16}')
+    return folder
+
+
+def test_model_a_is_the_seed_42_model_of_a_clear_winner_or_the_one_that_the_owner_names(repo):
+    def refused(*decision):
+        with pytest.raises(SystemExit, match="no Model A"):
+            P.model_a(*(decision or [None]), repo)
+
+    refused()
+    for name in ("quote_42", "quote_1337", "v24_42"):
+        folder = sft_model(repo, name)
+    choice = repo / "outputs/m6/choice_result.json"
+    for result in ({"winner": "quote", "clear": False}, {"winner": None, "clear": True}):
+        choice.write_text(json.dumps(result))
+        refused()
+    decide(repo, "| D20 | Model A is v24_42, seed 42 | Owner |", "| D21 | Model A is v24_42 | Claude |", "| D22 | Model A is quote_1337 | Owner |",
+           "| D23 | not Model A is v24_42 but Model A is quote_42 | Owner |", "| D24 | the owner's go | Owner |")
+    v24 = ("outputs/m6/sft/v24_42/adapter", P.open_pools.sha(b"v24_42"))
+    assert P.model_a("D20", repo) == v24
+    for decision in ("D21", "D22", "D23", "D24", "D25"):  # not the owner's, another seed, two names, no name, no such decision
+        refused(decision)
+    choice.write_text('{"winner": "quote", "clear": true}')
+    assert P.model_a(None, repo) == ("outputs/m6/sft/quote_42/adapter", P.open_pools.sha(b"quote_42")) and P.model_a("D20", repo) == v24
+    refused("D21")  # a decision that does not count is not passed over in silence
+    (folder.parent / "runs.jsonl").write_text('{"adapter_sha256": "another", "config_hash": "x"}\n')
+    with pytest.raises(SystemExit, match="not the adapter"):
+        P.model_a("D20", repo)
+
+
+def test_rollouts_of_other_settings_models_or_prompts_are_refused(tmp_path):
+    from run_eval import SAMPLING
+
+    cfg = {"system": "adapter", "samples": 8, "sampling": SAMPLING, "cap": 4096, "limit": None, "adapter": {"adapter_sha256": "a"},
+           "pool_ids_sha256": {"grpo-train": P.open_pools.id_hash(i["id"] for i in ITEMS)}}
+    rows = [{"id": k, "mode": "sampled", "sample": n, "completion": c, "gold": "WRONG"} for k, v in rollouts().items() for n, c in enumerate(v[2])]
+
+    def read(cfg=cfg, rows=rows, long=frozenset({"p007"})):
+        (tmp_path / "config.json").write_text(json.dumps(cfg))
+        (tmp_path / "grpo-train.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+        return P.read_rollouts(tmp_path, ITEMS, "a", set(long))
+
+    short = {k: v for k, v in rollouts().items() if k != "p007"}
+    assert read(rows=rows[::-1], long=())[0] == rollouts()  # labels from the pool, answers in the order of the samples
+    assert read()[0] == short  # the long prompts were answered as well: they are left out here
+    filtered = cfg | {"prompt_tokens_max": 1536}
+    assert read(filtered, [r for r in rows if r["id"] != "p007"])[0] == short  # run_eval.py left them out
+    with pytest.raises(SystemExit, match="8 answers"):  # it left out another prompt than the long one
+        read(filtered, [r for r in rows if r["id"] != "p008"])
+    with pytest.raises(SystemExit, match="8 answers"):  # one is missing although nothing was to be left out
+        read(rows=[r for r in rows if r["id"] != "p007"])
+    for change in ({"samples": 5}, {"cap": 1024}, {"limit": 100}, {"system": "b1"}, {"sampling": {"temperature": 1.0}}, {"prompt_tokens_max": 1024}, {"prompt_tokens_min": 1536}):
+        with pytest.raises(SystemExit, match="other settings"):
+            read(cfg | change)
+    with pytest.raises(SystemExit, match="not from Model A"):
+        read(cfg | {"adapter": {"adapter_sha256": "b"}})
+    with pytest.raises(SystemExit, match="other prompts"):
+        read(cfg | {"pool_ids_sha256": {"grpo-train": "x"}})
+    with pytest.raises(SystemExit, match="8 answers"):
+        read(rows=rows[1:])
+
+
+def test_the_whole_command_from_the_rollouts_to_the_frozen_pool(repo, monkeypatch, capsys):
+    import run_eval
+
+    for f in P.RULES:
+        (repo / f).parent.mkdir(exist_ok=True)
+        shutil.copy2(ROOT / f, repo / f)
+    git(repo, "add", "scripts")
+    sft_model(repo, "quote_42")
+    (repo / "outputs/m6/choice_result.json").write_text('{"winner": "quote", "clear": false}')
+    decide(repo, "| D20 | Model A is quote_42 | Owner |")
+    cfg = {"system": "adapter", "samples": 8, "sampling": run_eval.SAMPLING, "cap": 4096, "limit": None, "prompt_tokens_max": 1536,
+           "adapter": {"adapter_sha256": P.open_pools.sha(b"quote_42")}, "pool_ids_sha256": {"grpo-train": P.open_pools.id_hash(i["id"] for i in ITEMS)}}
+    (repo / "prune").mkdir()
+    (repo / "prune/config.json").write_text(json.dumps(cfg))
+    rows = [{"id": k, "mode": "sampled", "sample": n, "completion": c} for k, v in rollouts().items() if k != "p007" for n, c in enumerate(v[2])]
+    (repo / "prune/grpo-train.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+    monkeypatch.setattr(P, "ROOT", repo)
+    monkeypatch.setattr(P, "tokenizer", lambda: None)
+    monkeypatch.setattr(P, "too_long", lambda items, tok: {"p007"})
+    monkeypatch.setattr(P.A, "cut_completions", lambda prompts, limit: None)
+    monkeypatch.setattr(run_eval, "pinned_graphs", lambda: tiny.GRAPHS)
+    files, check = [repo / f for f in (P.POOL, P.CONTROL, P.MANIFEST)], [str(repo / "prune"), "--model-a", "D20"]
+    with pytest.raises(SystemExit, match="no Model A"):
+        P.main(check[:1])
+    assert P.main(check) == 1 and "the plan says 13" in capsys.readouterr().out
+    monkeypatch.setattr(P, "LONG_PROMPTS", 1)
+    with monkeypatch.context() as m:
+        m.setattr(R, "DENSITY_POINTS", 0.0)
+        assert P.main([*check, "--freeze", "D1"]) == 3 and "STOP AND ASK: neither version of R" in capsys.readouterr().out
+    monkeypatch.setattr(R, "DENSITY_POINTS", 100.0)  # 54 prompts are too few for the real limits
+    monkeypatch.setattr(R, "SIZE_SHARE", 100.0)
+    assert P.main(check) == 0 and "60 prompts, 1 too long, 5 always right within 1024 tokens, 54 kept" in capsys.readouterr().out
+    assert P.main([*check, "--freeze", "D20"]) == 1 and P.GO_FREEZE in capsys.readouterr().out
+    assert not any(f.exists() for f in files)  # nothing so far has written a file
+    assert P.main([*check, "--freeze", "D1"]) == 0 and all(f.exists() for f in files)
+    source = json.loads(files[2].read_text())["source"]
+    assert (source["model_a"], source["model_a_decision"], source["too_long"]) == ("outputs/m6/sft/quote_42/adapter", "D20", 1)
+    git(repo, "add", P.MANIFEST)
+    git(repo, "commit", "-qm", "freeze")
+    assert "p007" not in {i["id"] for i in P.load(tiny.GRAPHS, repo)[0]}
+    with pytest.raises(SystemExit, match="not overwritten"):
+        P.main([*check, "--freeze", "D1"])
+
+
+def test_the_file_of_r_gives_exactly_the_credits_of_the_approved_script():
+    prompts = rollouts()
+    found = P.section_3(prompts, tiny.GRAPHS)
+    kept = {k: v for k, v in R.score_prompts(prompts, tiny.GRAPHS, False).items() if k in found["ids"]}
+    assert len(kept) == 55 and found["always_right"] == 5
+    control = json.loads(json.dumps(found["control"]))  # as read from the file
+    seen = {}
+    for version in R.VERSIONS:
+        for seed in (42, 1337, 9001):
+            want = R.rows_of_r(kept, version, seed, found["control"]["rates"], found["control"]["credits"], found["control"]["donors"])
+            term = P.control_term(control | {"version": version}, tiny.GRAPHS, seed)
+            for k in kept:
+                family, gold, texts = prompts[k]
+                got = term(completions=texts, gold_id=[gold] * 8, family=[family] * 8, prompt_id=[k] * 8, trainer_state=None)
+                assert got == want[k].tolist()
+                seen.setdefault((version, seed), []).extend(got)
+    assert len({tuple(v) for v in seen.values()}) == 6  # versions and seeds are all different assignments
+    with pytest.raises(SystemExit, match="no version"):
+        P.control_term(control | {"version": None}, tiny.GRAPHS, 42)
+
+
+def test_r_does_not_see_the_gold_id_of_a_wrong_answer():
+    control = P.section_3(rollouts(), tiny.GRAPHS)["control"]
+    for version in R.VERSIONS:
+        term = P.control_term(control | {"version": version}, tiny.GRAPHS, 42)
+        ask = {"completions": [tiny.answer("CWE-200")] * 3, "family": ["cwe"] * 3, "prompt_id": ["p007"] * 3}
+        assert len(set(term(gold_id=["CWE-89", "CWE-74", "CWE-564"], **ask))) == 1
+        assert term(gold_id=["CWE-200"] * 3, **ask) == [1.0] * 3
+
+
+def test_the_arms_pay_the_same_except_for_a_wrong_but_valid_id():
+    control = P.section_3(rollouts(), tiny.GRAPHS)["control"] | {"version": "even"}
+    ids = [*tiny.ANSWERS["cwe"], "none"]
+    texts = [*map(tiny.answer, ids), "<think> open"]
+    ask = {"completions": texts, "gold_id": ["CWE-89"] * 8, "family": ["cwe"] * 8, "prompt_id": ["p001"] * 8}
+    paid = {arm: [t(**ask) for t in P.rewards_of(arm, tiny.GRAPHS, control, 42)] for arm in P.G.ARMS}
+    names = {arm: [t.__name__ for t in P.rewards_of(arm, tiny.GRAPHS, control, 42)] for arm in P.G.ARMS}
+    assert all(len(v) == (2 if arm == "C2" else 3) for arm, v in paid.items())
+    for arm, (form, ident, *brevity) in paid.items():
+        assert form == paid["C"][0] and brevity in ([], [paid["C"][2]])
+        assert (ident[0], ident[5:]) == (1.0, [-0.5] * 3)  # exact; invalid ID, no ID, never closed
+        assert names[arm][0] == "format_term" and names[arm][1].startswith("id_")
+    assert [paid[a][1][1:5] for a in ("Bp", "C", "Bpp")] == [[0.0] * 4, [0.5, 0.4, 0.15, 0.05], [0.5, 0.5, 0.0, 0.0]]
+    assert paid["C1"] == paid["C"] and paid["C2"] == paid["C"][:2]
+    assert paid["R"][1][1:5] == [R.credit("p001", x, 42, control["rates"]["cwe"]) for x in ids[1:5]]
+
+
+def test_the_correlation_is_the_one_that_the_other_script_prints(tmp_path, monkeypatch, capsys):
+    prompts = rollouts()
+    path = tmp_path / "r.jsonl"
+    path.write_text("".join(json.dumps({"id": k, "completion": v[2], "gold_id": v[1]}) + "\n" for k, v in prompts.items()))
+    monkeypatch.setattr(P.A, "load_attack_graph", lambda _: tiny.GRAPHS["attack"])
+    monkeypatch.setattr(P.A, "load_cwe_graph", lambda _: tiny.GRAPHS["cwe"])
+    monkeypatch.setattr(sys, "argv", ["m7_advantages.py", str(path)])
+    P.A.main()
+    total = capsys.readouterr().out.split("Total reward")[1].split("| Correlation of the advantages")[1]
+    printed = float(re.search(r"\| not always exact \| ([\d.]+) ", total).group(1))
+    assert P.shallow_correlation(prompts, tiny.GRAPHS) == pytest.approx(printed, abs=6e-4)
+
+
+def test_below_3000_prompts_or_without_a_version_of_r_it_stops():
+    found = {"ids": ["a"] * 2999, "control": {"version": "even"}}
+    assert P.MIN_KEPT == 3000 and len(P.problems(found)) == 1 and not P.problems(found | {"ids": ["a"] * 3000})
+    assert P.problems({"ids": ["a"] * 3000, "control": {"version": None}}) == ["neither version of R is within the limits"]
+
+
+def test_training_gets_prompts_only_from_the_committed_frozen_pool(repo, monkeypatch):
+    found = P.section_3(rollouts(), tiny.GRAPHS)
+    found["control"]["version"] = "even"
+    source = {"model_a": "m", "adapter_sha256": "a", "rollouts_sha256": "r", "samples": 8, "prompts": 60, "too_long": 0}
+    with pytest.raises(SystemExit, match="not frozen"):
+        P.load(tiny.GRAPHS, repo)
+    manifest = P.freeze(found, source, "D1", repo)
+    text = (repo / P.MANIFEST).read_text()
+    assert not re.search(r"p\d{3}", text) and manifest["prompts"]["kept"] == 55 and manifest["control_r"]["version"] == "even"
+    assert all((repo / f).stat().st_mode & 0o222 == 0 for f in (P.POOL, P.CONTROL))
+    with pytest.raises(SystemExit, match="not overwritten"):
+        P.freeze(found, source, "D1", repo)
+    with pytest.raises(SystemExit, match="not frozen"):  # not committed yet
+        P.load(tiny.GRAPHS, repo)
+    git(repo, "add", P.MANIFEST)
+    git(repo, "commit", "-qm", "freeze")
+    items, control, _ = P.load(tiny.GRAPHS, repo)
+    assert [i["id"] for i in items] == found["ids"] and all(i["prompt"] for i in items) and control == json.loads(json.dumps(found["control"]))
+
+    def refused(match: str):
+        with pytest.raises(SystemExit, match=match):
+            P.load(tiny.GRAPHS, repo)
+
+    (repo / P.MANIFEST).write_text(text.replace('"kept": 55', '"kept": 56'))
+    refused("not frozen")
+    (repo / P.MANIFEST).write_text(text)
+    for f in (P.POOL, P.CONTROL):
+        body = (repo / f).read_text()
+        (repo / f).chmod(0o644)
+        (repo / f).write_text(body + " ")
+        refused("differs from its manifest")
+        (repo / f).write_text(body)
+    with monkeypatch.context() as m:
+        m.setattr(P.open_pools, "load", lambda task: ITEMS[:-1])
+        refused("not GRPO training prompts")
+    with monkeypatch.context() as m:
+        m.setattr(P, "MIN_KEPT", 3000)
+        refused("stop and ask")
+    with monkeypatch.context() as m:
+        m.setattr(P.open_pools, "load", lambda task: [i | {"gold": "CWE-9"} if i["id"] == "p021" else i for i in ITEMS])
+        refused("1 gold IDs are not active")
+    assert len(P.load(tiny.GRAPHS, repo)[0]) == 55
+
+
+def test_the_pools_are_read_only_through_open_pools():
+    for path in ("scripts/m7_pool.py", "scripts/m7_grpo.py", "scripts/m7_moved.py", "src/ctirl/train/grpo.py"):
+        text = (ROOT / path).read_text()
+        assert not re.search(r"data/m4|m4_pools|m4_dedup|pool_items|sealed|dev-accept", text, re.IGNORECASE), path
+    assert re.findall(r"open_pools\.load\((.*?)\)", (ROOT / "scripts/m7_pool.py").read_text()) == ['"grpo-train"'] * 2
+
+
+def test_the_prompt_is_the_one_of_the_evaluation():
+    source = re.sub(r"\s+", " ", (ROOT / "scripts/run_eval.py").read_text())
+    call = 'tok.apply_chat_template([*shots, {"role": "user", "content": i["prompt"]}], tokenize=False, add_generation_prompt=True, enable_thinking=True)'
+    assert call in source  # if the evaluation changes its template call, this test fails
+    try:
+        tok = P.tokenizer()
+    except Exception as e:
+        pytest.skip(f"pinned tokenizer not present: {type(e).__name__}")
+    text = "Which weakness is it?\n\nA flaw in <b>foo</b>."
+    assert P.templated(tok, text) == eval(call, {"tok": tok, "shots": [], "i": {"prompt": text}})
+    long = [{"id": "short", "prompt": "word " * 1500}, {"id": "long", "prompt": "word " * 1600}]
+    assert P.too_long(long, tok) == {"long"}
+
+
+def test_the_values_of_c_are_unchanged():
+    from ctirl.rewards import ontology as o
+
+    assert (o.EXACT, o.PARENT, o.CHILD, o.SIBLING, o.SHARED_TACTIC, o.SHARED_CATEGORY, o.INVALID) == (1.0, 0.5, 0.4, 0.15, 0.05, 0.05, -0.5)
+    assert np.isclose(o.SHALLOW_PARENT_CHILD, 0.5)
