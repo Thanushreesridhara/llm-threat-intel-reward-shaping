@@ -16,7 +16,9 @@ Written and hashed before any GRPO run. Code: `scripts/m7_moved.py`, `paired_boo
 6. **Result.** One line per arm, and yes or no per arm in `outputs/m7/moved.json`, written once. If no arm has moved, the exit code is 3: stop and ask.
 7. **Weights that are not finite.** Such an arm has no answer on any item (section 4 of the plan). It counts as moved, and the line says why.
 
-## Why a squared distance (my reading of "differ", for the owner to correct)
+## Why a squared distance
+Confirmed by the owner on 2026-12-25: shifts in the shares of the answers count, also when an arm only becomes surer of Model A's usual answer. The comparison is with a second sample of Model A that has the same number of answers. This paragraph and the heading are all that changed since the first version (`39447953…`); the rule and the code are the same.
+
 The plain reading is the share of unequal answers. It fails when training makes an arm surer of the answer that Model A gives most often: the arm then agrees with Model A more often than Model A agrees with itself. Reinforcement learning often does exactly that.
 
 Made-up data, 250 items, 5 answers, 400 repeats. Share of repeats in which the arm is called moved (Model A gives its usual answer 75% of the time; in brackets 67%):

@@ -86,6 +86,7 @@ The limits are checked for all ten seeds, because the number of seeds is decided
 2. A short timing run with real prompts (D13). It fixes the number of seeds and replaces the time estimates in section 8.
 3. Seed 42 for B', C and R. Then one check:
    - **Stop only if no arm has moved from Model A.** An arm has moved if its answers on Dev-Select differ from Model A's by more than a second sample of Model A does (95% paired bootstrap interval of the excess above 0).
+   - **Shifts in the shares of the answers count** (settled by the owner, 2026-12-25). So an arm that only becomes surer of Model A's usual answer has moved as well. The second sample of Model A has the same number of answers as the arm, five per item. The rule in full: [m7_moved_rule.md](../docs/m7_moved_rule.md).
    - The script prints only "moved" or "not moved" for each arm. It prints no accuracy, so **which arm leads cannot play a role.**
 4. The other seeds, one seed at a time, all arms of a seed before the next seed. Then C1 and C2.
 5. **Dev-Accept once, for go or no-go to M10.** Go if every final model has at least 95% valid format, and neither B' nor C is clearly worse than Model A (interval over seeds and items not entirely below 0). C minus B' is not computed there. No-go means stop and ask.
@@ -175,7 +176,7 @@ The old plan had 213 h for M7.
 - SFT-choice may have near-duplicates among the training prompts. It is not a test set for these models.
 
 ## 10. Settled and open
-**Settled by the owner (D91):** the plan; one Model A; the 13 long prompts left out; the 1,024-token limit at pruning; the limits of 3 points and 10% for R, the definition of "moved", and 95% valid format for the go.
+**Settled by the owner (D91):** the plan; one Model A; the 13 long prompts left out; the 1,024-token limit at pruning; the limits of 3 points and 10% for R, the definition of "moved", and 95% valid format for the go. Added on 2026-12-25: for "moved", shifts in the shares of the answers count (section 4, step 3).
 
 **My readings, to correct if wrong:** the limits for R hold for all ten seeds; a donor needs at least one wrong valid answer; a run with weights that are not finite counts as all wrong; a run's time is taken from the timing run.
 
