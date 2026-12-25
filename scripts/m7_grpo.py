@@ -6,12 +6,13 @@
   m7_grpo.py verdict                            reads the legs and writes the result; no GPU
   m7_grpo.py seeds                              fixes the number of seeds from the timing run, once; no GPU
   m7_grpo.py train --arm C --seed 42 --go D99   one run in outputs/m7/runs/C_42; --resume continues it after a crash
-  m7_grpo.py devselect --arm C --seed 42        Dev-Select answers of the kept checkpoints of a finished run
-  m7_grpo.py devselect --model-a                Dev-Select answers of Model A, for scripts/m7_moved.py
+  m7_grpo.py devselect --arm C --seed 42 --go D99    Dev-Select answers of the kept checkpoints of a finished run
+  m7_grpo.py devselect --model-a --go D99            Dev-Select answers of Model A, for scripts/m7_moved.py
 
-Arms: Bp (B'), C, R, Bpp (B''), C1, C2. Nothing starts on the GPU without a committed owner decision with the words in GO_SMOKE or
-GO_TRAIN, with changed code, without the frozen prompts (scripts/m7_pool.py), or while something else uses the GPU. A run also needs
-the GPU checks passed for the same code, settings and prompts, the committed number of seeds, and the runs that the plan puts first.
+scripts/m7_all.py calls all of this in the planned order. Arms: Bp (B'), C, R, Bpp (B''), C1, C2. Nothing starts on the GPU without a
+committed owner decision with the words in GO_SMOKE or GO_TRAIN, with changed code, without the frozen prompts (scripts/m7_pool.py), or
+while something else uses the GPU. A run also needs the GPU checks passed for the same code, settings and prompts, the committed number
+of seeds, and the runs that the plan puts first.
 Outputs hold answers and prompt IDs, so they stay under outputs/ (not committed). No command prints an accuracy.
 """
 
@@ -87,15 +88,16 @@ def free_gpu(wait: int = 20) -> Vram:
 # --- what must hold before a start ------------------------------------------------------------------------------------
 
 
-def changed_code() -> str:
-    paths = ["src", "uv.lock", "scripts/m7_grpo.py", *P.RULES]
-    return subprocess.run(["git", "status", "--porcelain", "--", *paths], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip()
+def changed(*paths: str) -> list[str]:
+    """Files that differ from the last commit. Without a lock, so that it never gets in the way of a commit from another window."""
+    command = ["git", "--no-optional-locks", "status", "--porcelain", "--", *paths]
+    return [x[3:] for x in subprocess.run(command, cwd=ROOT, capture_output=True, text=True, check=True).stdout.splitlines()]
 
 
 def why_not_start(go: str | None, words: str) -> str | None:
     if not P.approved(go, words, ROOT):
         return f"needs --go with a committed owner decision that says '{words}'"
-    if changed_code():
+    if changed("src", "uv.lock", "scripts/m7_grpo.py", *P.RULES):
         return "the code is not committed"
     if FOREIGN:
         return f"these environment variables change how the libraries train: {', '.join(FOREIGN)}"
@@ -114,8 +116,10 @@ def load() -> tuple:
 
 
 def inputs(manifest: dict) -> dict:
-    """The same for every arm; the file of R is named for all, so that all arms of a seed have one settings hash."""
-    return {"prompts": manifest["ids_sha256"], "control_r": manifest["files_sha256"][P.CONTROL], "model_a": manifest["source"]["adapter_sha256"]}
+    """The same for every arm; the file of R is named for all, so that all arms of a seed have one settings hash. The sampling is the one
+    setting that Model A's rollouts, this training and every arm share."""
+    return {"prompts": manifest["ids_sha256"], "control_r": manifest["files_sha256"][P.CONTROL], "model_a": manifest["source"]["adapter_sha256"],
+            "sampling": P.open_pools.GRPO_SAMPLING}
 
 
 def smoke_folder(manifest: dict) -> Path:
@@ -127,23 +131,44 @@ def read_json(path: Path) -> dict:
     return json.loads(path.read_text()) if path.exists() else {}
 
 
+def passed(manifest: dict) -> bool:
+    """Have the GPU checks passed for this code, these settings, packages and prompts?"""
+    return bool(read_json(smoke_folder(manifest) / "result.json").get("passed"))
+
+
+def decided_seeds() -> list[int] | None:
+    """The seeds of the committed file, or None if there is none or it was changed."""
+    text = P.committed(SEEDS, ROOT)
+    return json.loads(text)["seeds"] if text is not None and (ROOT / SEEDS).exists() and (ROOT / SEEDS).read_text() == text else None
+
+
+def all_runs(manifest: dict, seeds: list[int]) -> list[tuple[str, int]]:
+    """Every planned run (arm, seed) in the order of section 4 of the plan: one seed after the other, then C1 and C2."""
+    arms = (*MAIN, "Bpp") if manifest["shallow"]["runs"] else MAIN
+    return [(arm, seed) for seed in seeds for arm in arms] + [("C1", seeds[0]), ("C2", seeds[0])]
+
+
+def other_code() -> list[str]:
+    """Runs that were started with other code than the present one. The arms can be compared only if all of them train with the same."""
+    now = G.code_hash(ROOT)
+    return sorted(p.parent.name for p in OUT.glob("runs/*/config.json") if read_json(p).get("code") != now)
+
+
 def why_not_train(arm: str, seed: int, manifest: dict) -> str | None:
     """The order and the stop rules of section 4 of the plan."""
-    if not read_json(smoke_folder(manifest) / "result.json").get("passed"):
+    if other := other_code():
+        return f"these runs were started with other code, so the arms could not be compared: {', '.join(other)}. Stop and ask"
+    if not passed(manifest):
         return "the GPU checks have not passed for this code, these settings and these prompts (scripts/m7_smoke.sh)"
-    text = P.committed(SEEDS, ROOT)
-    if text is None or (ROOT / SEEDS).read_text() != text:
+    if (seeds := decided_seeds()) is None:
         return f"the number of seeds is not decided and committed ({SEEDS})"
-    seeds, arms = json.loads(text)["seeds"], list(MAIN)
-    if manifest["shallow"]["runs"]:
-        arms.append("Bpp")
-    elif arm == "Bpp":
+    if arm == "Bpp" and not manifest["shallow"]["runs"]:
         return f"B'' does not run: its advantages correlate with those of C at {manifest['shallow']['correlation_with_c']}"
-    last = arm in ("C1", "C2")
-    if seed not in (seeds[:1] if last else seeds):
+    runs, last = all_runs(manifest, seeds), ("C1", "C2")
+    if (arm, seed) not in runs:
         return f"seed {seed} is not planned for arm {arm}"
-    before = seeds if last else seeds[: seeds.index(seed)]
-    if missing := [f"{a}_{s}" for s in before for a in arms if not G.finished(OUT / f"runs/{a}_{s}")]:
+    before = [(a, s) for a, s in runs if a not in last and (arm in last or seeds.index(s) < seeds.index(seed))]
+    if missing := [f"{a}_{s}" for a, s in before if not G.finished(OUT / f"runs/{a}_{s}")]:
         return f"these runs come first: {', '.join(missing)}"
     if before and not any(read_json(OUT / "moved.json").get("moved", {}).values()):
         return "the check after seed 42 is missing, or no arm has moved: stop and ask (scripts/m7_moved.py)"
@@ -340,9 +365,8 @@ def finite(folder: Path) -> bool:
     return all(bool(t.isfinite().all()) for t in load_file(str(folder / "adapter_model.safetensors")).values())
 
 
-def evaluate(adapter: Path, out: Path, samples: int, log: Path) -> bool:
+def evaluate(command: list[str], log: Path) -> bool:
     """scripts/run_eval.py as it is, in its own process. Its lines with scores are not shown and not logged."""
-    command = [sys.executable, "-u", str(HERE / "run_eval.py"), "--system", "adapter", "--adapter", str(adapter), "--tasks", "dev-select", "--samples", str(samples), "--chunk", "250", "--out", str(out)]
     log.parent.mkdir(parents=True, exist_ok=True)
     with log.open("a") as f, subprocess.Popen(command, cwd=ROOT, env=CLEAN, stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True) as process:
         for line in process.stdout:
@@ -355,6 +379,9 @@ def evaluate(adapter: Path, out: Path, samples: int, log: Path) -> bool:
 def devselect(a) -> int:
     from run_eval import pool_summary
 
+    if reason := why_not_start(a.go, GO_TRAIN):
+        print(f"ABORT: {reason}")
+        return 1
     if a.model_a:  # ten answers: five of them play the part of a second sample
         jobs, name = [(model_a((None, None, P.load_manifest(ROOT))), OUT / "devselect/model_a", 10)], "model_a"
     else:
@@ -372,7 +399,8 @@ def devselect(a) -> int:
         if not (out / "dev-select.jsonl").exists():
             free_gpu()
             log = ROOT / f"logs/m7_devselect_{name}_{adapter.name}.log"
-            if not evaluate(adapter, out, samples, log):
+            command = [sys.executable, "-u", str(HERE / "run_eval.py"), "--system", "adapter", "--adapter", str(adapter), "--tasks", "dev-select", "--samples", str(samples), "--chunk", "250", "--out", str(out)]
+            if not evaluate(command, log):
                 print(f"FAIL {name} {adapter.name} (see {log.relative_to(ROOT)})")
                 return 1
         rows.append({"checkpoint": adapter.name, "finite_weights": True, "adapter_sha256": read_json(out / "config.json")["adapter"]["adapter_sha256"], **pool_summary(G.read_jsonl(out / "dev-select.jsonl"))})
@@ -387,7 +415,7 @@ def main(argv: list[str] | None = None) -> int:
     sub = p.add_subparsers(dest="command", required=True)
     one = {name: sub.add_parser(name) for name in ("smoke", "verdict", "seeds", "train", "devselect")}
     one["smoke"].add_argument("leg", choices=["beta0", *LEGS])
-    for name in ("smoke", "train"):
+    for name in ("smoke", "train", "devselect"):
         one[name].add_argument("--go", metavar="DECISION")
     for name in ("train", "devselect"):
         one[name].add_argument("--arm", choices=list(G.ARMS), required=name == "train")

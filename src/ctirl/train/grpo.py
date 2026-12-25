@@ -31,7 +31,7 @@ SETTINGS = {
     "prompts_per_step": 8, "group": 6, "micro_batch": 1, "max_prompt": 1536,
     "trainer": {
         "learning_rate": 1e-5, "max_completion_length": 1024, "loss_type": "dr_grpo", "scale_rewards": "none",
-        "beta": 0.0, "temperature": 0.6, "top_p": 0.95, "top_k": 20, "min_p": 0.0,
+        "beta": 0.0,  # how answers are sampled comes with `inputs` in run_config: GRPO_SAMPLING in open_pools.py (D93)
         # The plan does not name the values below. They are the library defaults that the M1 test ran with, written out
         # so that they are the same in every arm (C9 and C11 in DECISIONS.md).
         "lr_scheduler_type": "linear", "warmup_steps": 0.1, "weight_decay": 0.001, "max_grad_norm": 1.0,
@@ -112,7 +112,7 @@ def versions() -> dict:
 
 
 def run_config(arm: str, seed: int, steps: int, order: list[str], inputs: dict) -> dict:
-    """`inputs` holds the hashes of the prompts, of R's file and of Model A, for every arm alike.
+    """`inputs`: hashes of the prompts, of R's file and of Model A, and the sampling settings, for every arm alike.
 
     `settings_hash` covers everything but the ID term, so it is the same for B', C, R and B'' of one seed.
     """
@@ -396,7 +396,7 @@ def rng_now() -> dict:
 def grpo_arguments(out: Path, cfg: dict, **overrides) -> dict:
     """The arguments of the TRL trainer. The arm is not an input, so no arm can train differently."""
     s = SETTINGS
-    return s["trainer"] | dict(
+    return s["trainer"] | cfg["inputs"]["sampling"] | dict(
         output_dir=str(out / "checkpoints"), max_steps=cfg["steps"], num_generations=s["group"],
         per_device_train_batch_size=s["micro_batch"],
         gradient_accumulation_steps=s["group"] * s["prompts_per_step"] // s["micro_batch"],
@@ -404,6 +404,10 @@ def grpo_arguments(out: Path, cfg: dict, **overrides) -> dict:
         logging_steps=1, logging_nan_inf_filter=False, save_steps=s["save_steps"], save_total_limit=2,
         report_to="none", seed=cfg["seed"], data_seed=cfg["seed"], disable_tqdm=True,
     ) | overrides
+
+
+def finite(model) -> bool:
+    return all(bool(p.isfinite().all()) for p in model.parameters() if p.requires_grad)
 
 
 class ProbeDone(Exception):
@@ -498,6 +502,7 @@ def make_trainer(model, tokenizer, rows: list[dict], rewards: list, graphs: dict
         def on_train_begin(self, a, state, control, optimizer=None, lr_scheduler=None, **k):
             if self.resumed:
                 self.problems = loaded_differences(self.resumed, trainer.model, optimizer, lr_scheduler)
+                trainer.diverged = not finite(trainer.model)  # for the record, if no step is left to do
 
         def on_step_begin(self, a, state, control, **k):
             if self.resumed:  # the random state is restored last, just before the first step
@@ -518,7 +523,7 @@ def make_trainer(model, tokenizer, rows: list[dict], rewards: list, graphs: dict
         def on_step_end(self, a, state, control, **k):
             self.seconds = time.time() - self.began
             # Weights that are not finite stay so: the last-step model is already known, and the engine cannot sample.
-            trainer.diverged = not all(bool(p.isfinite().all()) for p in trainer.model.parameters() if p.requires_grad)
+            trainer.diverged = not finite(trainer.model)
             if trainer.diverged or (stop_at and state.global_step >= stop_at):
                 control.should_save = control.should_training_stop = True
 

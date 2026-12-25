@@ -17,11 +17,11 @@ def test_the_trainer_works_on_unsloths_version(tmp_path):
     env = {k: v for k, v in os.environ.items() if not k.startswith(("UNSLOTH_", "ACCELERATE_"))}
     env |= {"CUDA_VISIBLE_DEVICES": "", "UNSLOTH_ALLOW_CPU": "1", "UNSLOTH_COMPILE_DISABLE": "1", "HF_HUB_OFFLINE": "1",
             "UNSLOTH_LORA_BASE_INT8_FROM_4BIT": "0", "UNSLOTH_GC_KEEP_LAYERS": "0", "OMP_NUM_THREADS": "2",
-            "PYTHONPATH": f"{ROOT}/src:{ROOT}/tests"}
+            "PYTHONPATH": f"{ROOT}/src:{ROOT}/tests:{ROOT}/scripts"}
     done = subprocess.run([sys.executable, __file__], cwd=tmp_path, env=env, capture_output=True, text=True)
     assert done.returncode == 0, (done.stdout + done.stderr)[-4000:]
     found = json.loads(done.stdout.splitlines()[-1])
-    assert "Unsloth" in found["trainer"]
+    assert "Unsloth" in found["trainer"] and found["sampling"] == [[0.6, 0.95, 20, 0.0]]
     assert found["precision"] == "torch.bfloat16"
     assert max(found["loss_gaps"]) < 1e-3  # against the formula of Dr. GRPO, worked out by hand
     assert len(found["gradient_gaps"]) == 5 and max(found["gradient_gaps"]) < 0.03  # 0.8% is the rounding of bf16
@@ -40,6 +40,7 @@ def main():
     rl.patch_trl_disable_gradient_checkpointing()  # what FastLanguageModel does on a GPU
     rl._patch_trl_rl_trainers_impl("grpo_trainer")
     rl.patch_trl_vllm_generation()
+    import open_pools
     import tiny_grpo as tiny
     import torch
 
@@ -48,6 +49,7 @@ def main():
 
     torch.set_num_threads(2)
     pool = {i["id"]: i for i in tiny.items(20)}
+    sampling = open_pools.GRPO_SAMPLING | {"temperature": 0.6}  # at 1.0 a loss that ignores it would look right
 
     def new_model():
         model = tiny.model()
@@ -56,7 +58,7 @@ def main():
 
     def set_up(name, resume=False, stop_at=None, probe=False, arm="C", model=None, **changes):
         order = G.prompt_order(pool, 42, 4)
-        cfg = G.run_config(arm, 42, 4, order, {})
+        cfg = G.run_config(arm, 42, 4, order, {"sampling": sampling})
         checkpoint = G.open_run(Path(name), cfg, resume)
         rows = [{"prompt": pool[i]["prompt"], "prompt_id": i, "gold_id": pool[i]["gold"], "family": pool[i]["family"]}
                 for i in order]
@@ -81,12 +83,13 @@ def main():
         fixed length limit and the number of answers in a step."""
         ids, mask = (torch.cat([x[f"prompt_{k}"], x[f"completion_{k}"]], 1) for k in ("ids", "mask"))
         said = x["completion_ids"]
-        logits = model(input_ids=ids, attention_mask=mask).logits[:, -said.shape[1] - 1 : -1].float() / 0.6
-        logp = logits.log_softmax(-1).gather(-1, said[..., None])[..., 0]
+        logits = model(input_ids=ids, attention_mask=mask).logits[:, -said.shape[1] - 1 : -1].float()
+        logp = (logits / sampling["temperature"]).log_softmax(-1).gather(-1, said[..., None])[..., 0]
         return -(x["advantages"][:, None] * (logp - logp.detach()).exp() * x["completion_mask"]).sum() / 1024 / 48
 
     straight, _ = set_up("straight")
     straight.train()
+    asked = sorted(tiny.Engine.made[-1].sampling)
     set_up("resumed", stop_at=2)[0].train()
     resumed, checkpoint = set_up("resumed", resume=True)
     resumed.train(resume_from_checkpoint=str(checkpoint))
@@ -119,6 +122,7 @@ def main():
     float16._autocast_enabled, float16._autocast_dtype = True, torch.float16  # what Unsloth falls back to
     print(json.dumps({
         "trainer": " ".join(c.__name__ for c in type(straight).__mro__), "precision": str(straight._autocast_dtype),
+        "sampling": asked,
         "loss_gaps": [abs(r["loss"] / r["loss_by_hand"] - 1) for r in rows], "gradient_gaps": gaps,
         "resumed_equals_straight": logs[0] == logs[1] and G.adapter_distance(Path("straight") / last,
                                                                              Path("resumed") / last) == 0,

@@ -1,113 +1,19 @@
-"""M7, scripts/m7_grpo.py: refusals, GPU checks, seeds, order of the runs. The whole milestone in small, on the CPU.
-
-Only the model, the engine, the GPU meter and the evaluation script are stand-ins. No GPU.
-"""
+"""M7, scripts/m7_grpo.py: refusals, GPU checks, seeds, order of the runs. In small, on the CPU (tests/tiny_world.py)."""
+# ruff: noqa: E501
 
 import json
-import os
-import subprocess
-import sys
-from pathlib import Path
 from types import SimpleNamespace
 
-os.environ["CUDA_VISIBLE_DEVICES"] = ""  # before torch: another job may be using the GPU
-
 import pytest
-import tiny_grpo as tiny
-import torch
+import tiny_world
 
-ROOT = Path(__file__).resolve().parents[1]
-sys.path.insert(0, str(ROOT / "scripts"))
-import m7_grpo as X  # noqa: E402, N812
-import m7_moved as V  # noqa: E402, N812
-
-G, P, FREE_GPU = X.G, X.P, X.free_gpu
-torch.set_num_threads(2)
-ITEMS = tiny.items(40)
-LEGS = {"straight": ("C", 4, 4, 2), "repeat": ("C", 4, 2, 2), "resumed": ("C", 4, 4, 2), "base": ("C1", 1, 1, 1),
-        "timing": ("C", 500, 7, 25)}
-EVALUATION = '''
-import json, sys
-from pathlib import Path
-a = dict(zip(sys.argv[1::2], sys.argv[2::2]))
-sys.path[:0] = [%r, %r]
-import tiny_grpo as tiny, open_pools
-from run_eval import SAMPLING, adapter_info
-from ctirl.eval.answer_types import outcome
-import random
-out, adapter = Path(a["--out"]), adapter_info(Path(a["--adapter"]))
-out.mkdir(parents=True)
-cfg = {"system": a["--system"], "samples": int(a["--samples"]), "sampling": SAMPLING, "cap": 4096, "limit": None}
-(out / "config.json").write_text(json.dumps(cfg | {"adapter": adapter}))
-rows = []
-for i in tiny.items(30):
-    for n in range(int(a["--samples"])):
-        rng = random.Random(f"{adapter['adapter_sha256']} {i['id']} {n}")
-        text = tiny.answer(rng.choice(tiny.ANSWERS[i["family"]][: 1 if "model_a" in a["--out"] else 6]))
-        kind = outcome(text, i, tiny.GRAPHS)
-        rows.append({"id": i["id"], "family": i["family"], "sample": n, "outcome_4096": kind, "outcome_1024": kind})
-print("CHUNK dev-select")
-print('TASK {"score_4096": 0.123}')
-print('TYPES dev-select {"exact": 0.123}')
-(out / "dev-select.jsonl").write_text("".join(json.dumps(r) + "\\n" for r in rows))
-'''
-
-
-def git(root: Path, *args: str) -> None:
-    command = ["git", "-c", "user.name=t", "-c", "user.email=t@example.com", *args]
-    subprocess.run(command, cwd=root, check=True, capture_output=True)
-
-
-def commit(root: Path, *files: str) -> None:
-    git(root, "add", *files)
-    git(root, "commit", "-qm", "x")
+G, P, V, X = tiny_world.G, tiny_world.P, tiny_world.V, tiny_world.X
+LEGS, commit, FREE_GPU = tiny_world.LEGS, tiny_world.commit, X.free_gpu
 
 
 @pytest.fixture(scope="module")
 def world(tmp_path_factory):
-    """A scratch repository with decisions, Model A and a frozen pool of 40 made-up prompts."""
-    import run_eval
-    import trl.generation.vllm_generation as generation
-
-    root = tmp_path_factory.mktemp("world")
-    git(root, "init", "-q")
-    (root / "scripts").mkdir()
-    (root / "scripts/run_eval.py").write_text(EVALUATION % (str(ROOT / "tests"), str(ROOT / "scripts")))
-    (root / "DECISIONS.md").write_text(f"| D1 | {X.GO_SMOKE} | Owner |\n| D2 | {X.GO_TRAIN} | Owner |\n")
-    (root / "docs").mkdir()
-    (root / V.RULE).write_text("rule")
-    folder = root / "outputs/m6/sft/quote_42/adapter"
-    tiny.model().save_pretrained(str(folder))
-    digest = P.open_pools.sha((folder / "adapter_model.safetensors").read_bytes())
-    names = tiny.ANSWERS
-    prompts = {i["id"]: (i["family"], i["gold"], [tiny.answer(names[i["family"]][k % 6]) for k in range(n, n + 8)])
-               for n, i in enumerate(ITEMS)}
-    found = P.section_3(prompts, tiny.GRAPHS)
-    found["control"]["version"], found["shallow_correlation"] = "clustered", 0.99
-    source = {"model_a": "outputs/m6/sft/quote_42/adapter", "adapter_sha256": digest, "rollouts_sha256": "r",
-              "samples": 8, "prompts": 40, "too_long": 0}
-    P.freeze(found, source, "D0", root)
-    commit(root, "DECISIONS.md", P.MANIFEST, V.RULE)
-    arguments = G.grpo_arguments
-    cpu = {"use_cpu": True, "bf16": False, "gradient_checkpointing": False, "optim": "adamw_torch"}
-    with pytest.MonkeyPatch.context() as m:
-        for module in (X, P, V):
-            m.setattr(module, "ROOT", root)
-        m.setattr(X, "OUT", root / "outputs/m7")
-        m.setattr(X, "HERE", root / "scripts")
-        m.setattr(X, "FOREIGN", [])
-        m.setattr(X, "LEGS", LEGS)
-        m.setattr(X, "free_gpu", lambda: SimpleNamespace(start_mib=0, peak=0, start=lambda: None))
-        m.setattr(P, "MIN_KEPT", 10)
-        m.setattr(P.open_pools, "load", lambda task: {"grpo-train": ITEMS}[task])
-        m.setattr(P, "tokenizer", tiny.tokenizer)
-        m.setattr(P, "templated", lambda tok, prompt: prompt)
-        m.setattr(run_eval, "pinned_graphs", lambda: tiny.GRAPHS)
-        m.setattr(G, "load_model", lambda adapter, seed: (tiny.model(trained=adapter is not None), tiny.tokenizer()))
-        m.setattr(G, "grpo_arguments", lambda out, cfg, **k: arguments(out, cfg, **{**cpu, **k}))
-        m.setitem(G.COMMON, "steps", 2)
-        m.setattr(generation, "LLM", tiny.Engine)
-        m.setattr(torch.cuda, "reset_peak_memory_stats", lambda: None)
+    with tiny_world.world(tmp_path_factory.mktemp("world")) as root:
         yield root
 
 
@@ -265,10 +171,12 @@ def test_5_dev_select_and_the_check_after_seed_42(world, capsys, monkeypatch):
     commit(world, "scripts/m7_moved.py")
     with pytest.raises(SystemExit, match="no Dev-Select answers"):
         V.main()
-    assert call("devselect", "--model-a") == 0
-    assert call("devselect", "--arm", "C", "--seed", 1337) == 1
+    for go in ([], ["--go", "D1"]):
+        assert call("devselect", "--model-a", *go) == 1 and "committed owner decision" in capsys.readouterr().out
+    assert call("devselect", "--model-a", "--go", "D2") == 0
+    assert call("devselect", "--arm", "C", "--seed", 1337, "--go", "D2") == 1
     for arm in X.MAIN:
-        assert call("devselect", "--arm", arm, "--seed", 42) == 0
+        assert call("devselect", "--arm", arm, "--seed", 42, "--go", "D2") == 0
     shown = capsys.readouterr().out + "".join(p.read_text() for p in (world / "logs").glob("*.log"))
     assert "CHUNK" in shown and "0.123" not in shown and "TASK" not in shown and "TYPES" not in shown  # no accuracy
     rows = G.read_jsonl(world / "outputs/m7/runs/C_42/devselect.jsonl")
@@ -292,10 +200,16 @@ def test_6_changed_code_or_prompts_need_the_gpu_checks_again(world, capsys, monk
     with monkeypatch.context() as m:
         m.setitem(G.SETTINGS["trainer"], "learning_rate", 2e-5)
         assert X.smoke_folder(P.load_manifest(world)) != before
+    with monkeypatch.context() as m:
+        m.setitem(P.open_pools.GRPO_SAMPLING, "temperature", 1.2)
+        assert X.smoke_folder(P.load_manifest(world)) != before
     (world / "uv.lock").write_text("another package")
     commit(world, "uv.lock")
     assert X.smoke_folder(P.load_manifest(world)) != before
-    assert call("train", "--arm", "Bp", "--seed", 1337, "--go", "D2") == 1 and "GPU checks" in capsys.readouterr().out
+    one = ("train", "--arm", "Bp", "--seed", 1337, "--go", "D2")
+    assert call(*one) == 1 and "started with other code, so the arms could not be compared: Bp_42, C_1337, C_42, R_42" in capsys.readouterr().out
+    monkeypatch.setattr(X, "other_code", list)
+    assert call(*one) == 1 and "GPU checks" in capsys.readouterr().out
 
 
 def test_7_another_model_a_is_refused(world):

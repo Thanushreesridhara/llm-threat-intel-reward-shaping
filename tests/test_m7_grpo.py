@@ -19,10 +19,13 @@ import torch
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 
+import open_pools  # noqa: E402
+
 from ctirl.rewards.composite import reward_functions  # noqa: E402
 from ctirl.train import grpo as G  # noqa: E402, N812
 
 torch.set_num_threads(2)
+INPUTS = {"prompts": "x", "sampling": open_pools.GRPO_SAMPLING}
 MAIN = ("Bp", "C", "R", "Bpp")
 CPU = {"use_cpu": True, "bf16": False, "gradient_checkpointing": False, "optim": "adamw_torch", "save_steps": 2}
 POOL = {i["id"]: i for i in tiny.items(20)}  # 8 prompts per step, so a run of 6 steps starts the pool twice again
@@ -41,7 +44,7 @@ def engine(monkeypatch):
 
 def set_up(out: Path, resume=False, steps=6, arm="C", trained=True, **k):
     order = G.prompt_order(POOL, 42, steps)
-    cfg = G.run_config(arm, 42, steps, order, {})
+    cfg = G.run_config(arm, 42, steps, order, INPUTS)
     checkpoint = G.open_run(out, cfg, resume)
     rows = [{"prompt": POOL[i]["prompt"], "prompt_id": i, "gold_id": POOL[i]["gold"], "family": POOL[i]["family"]}
             for i in order]
@@ -78,34 +81,34 @@ def straight(tmp_path_factory):
 
 def test_the_id_term_is_the_only_difference_between_the_four_arms():
     order = G.prompt_order(POOL, 42, 500)
-    cfgs = {a: G.run_config(a, 42, 500, order, {"prompts": "x"}) for a in G.ARMS}
+    cfgs = {a: G.run_config(a, 42, 500, order, INPUTS) for a in G.ARMS}
     shared = [{k: v for k, v in cfgs[a].items() if k not in ("arm", "id_term", "config_hash")} for a in MAIN]
     assert all(x == shared[0] for x in shared) and all(set(G.ARMS[a]) == {"id_term"} for a in MAIN)
     assert len({cfgs[a]["settings_hash"] for a in MAIN}) == 1 and len({cfgs[a]["config_hash"] for a in G.ARMS}) == 6
     assert [G.ARMS[a]["id_term"] for a in MAIN] == ["binary", "ontology", "control", "shallow"]
     assert G.ARMS["C1"] == {"id_term": "ontology", "start": "base", "steps": 1000}
     assert G.ARMS["C2"] == {"id_term": "ontology", "brevity": False}
-    other = G.run_config("C", 7, 500, order, {"prompts": "x"})
-    assert other["settings_hash"] != cfgs["C"]["settings_hash"]
+    warmer = INPUTS | {"sampling": INPUTS["sampling"] | {"temperature": 1.2}}
+    for other in (G.run_config("C", 7, 500, order, INPUTS), G.run_config("C", 42, 500, order, warmer)):
+        assert other["settings_hash"] != cfgs["C"]["settings_hash"]
 
 
 def test_no_arm_reaches_the_arguments_of_the_trainer():
     import inspect
 
     assert list(inspect.signature(G.grpo_arguments).parameters) == ["out", "cfg", "overrides"]
-    same = [G.grpo_arguments(Path("x"), G.run_config(a, 42, 500, [], {})) for a in (*MAIN, "C2")]
+    same = [G.grpo_arguments(Path("x"), G.run_config(a, 42, 500, [], INPUTS)) for a in (*MAIN, "C2")]
     assert all(x == same[0] for x in same)
     assert "arm" not in "".join(inspect.getsource(G.make_trainer).split()).replace("warm", "")
 
 
 def test_the_settings_are_those_of_the_plan():
-    import run_eval
-
-    a = G.grpo_arguments(Path("x"), G.run_config("C", 42, 500, [], {}))
+    a = G.grpo_arguments(Path("x"), G.run_config("C", 42, 500, [], INPUTS))
     assert (a["max_steps"], a["learning_rate"], a["max_completion_length"]) == (500, 1e-5, 1024)
     assert a["num_generations"] == 6 and a["per_device_train_batch_size"] * a["gradient_accumulation_steps"] == 8 * 6
     assert (a["loss_type"], a["scale_rewards"], a["beta"]) == ("dr_grpo", "none", 0.0)
-    assert {k: a[k] for k in run_eval.SAMPLING} == run_eval.SAMPLING
+    shared = open_pools.GRPO_SAMPLING  # one place for pruning and training, and no second one here
+    assert {k: a[k] for k in shared} == shared and not shared.keys() & G.SETTINGS["trainer"].keys()
     assert G.COMMON == {"start": "model_a", "steps": 500, "brevity": True} and G.SETTINGS["max_prompt"] == 1536
     assert "eval_strategy" not in a and "load_best_model_at_end" not in a  # no early stopping, no choice of checkpoint
 
@@ -186,7 +189,9 @@ def test_a_run_logs_everything_and_trains_on_what_it_logs(straight):
     assert min(r["reward"] for r in paid["highest"]) >= max(r["reward"] for r in paid["lowest"])
 
 
-def test_the_loss_and_the_advantages_are_those_of_the_log(tmp_path):
+@pytest.mark.parametrize("temperature", [0.6, 1.0])
+def test_the_loss_and_the_advantages_are_those_of_the_log(tmp_path, monkeypatch, temperature):
+    monkeypatch.setitem(open_pools.GRPO_SAMPLING, "temperature", temperature)
     trainer, _ = set_up(tmp_path / "x", steps=1, vllm_importance_sampling_correction=False)
     seen, inner = [], trainer.compute_loss
 
@@ -197,6 +202,7 @@ def test_the_loss_and_the_advantages_are_those_of_the_log(tmp_path):
 
     trainer.compute_loss = spy
     trainer.train()
+    assert tiny.Engine.made[-1].sampling == {(temperature, 0.95, 20, 0.0)} and trainer.temperature == temperature
     row, answers = log(tmp_path / "x")[0], G.read_jsonl(tmp_path / "x/answers.jsonl")
     assert sorted(seen) == sorted((r["completion"], round(r["advantage"], 5)) for r in answers)
     assert row["loss"] == pytest.approx(row["loss_by_hand"], rel=1e-3) and row["loss"] != 0
@@ -245,7 +251,7 @@ def test_a_checkpoint_that_does_not_load_exactly_stops_the_run(tmp_path, monkeyp
 
 
 def test_another_configuration_or_a_finished_run_is_not_continued(tmp_path):
-    cfg = G.run_config("C", 42, 6, [], {})
+    cfg = G.run_config("C", 42, 6, [], INPUTS)
     out = tmp_path / "C_42"
     with pytest.raises(SystemExit, match="no run with this configuration"):
         G.open_run(out, cfg, True)
@@ -253,11 +259,24 @@ def test_another_configuration_or_a_finished_run_is_not_continued(tmp_path):
     with pytest.raises(SystemExit, match="not empty"):
         G.open_run(out, cfg, False)
     with pytest.raises(SystemExit, match="no run with this configuration"):
-        G.open_run(out, G.run_config("C", 42, 7, [], {}), True)
+        G.open_run(out, G.run_config("C", 42, 7, [], INPUTS), True)
     (out / "runs.jsonl").write_text(json.dumps({"adapter_sha256": "x"}) + "\n")
     for resume in (True, False):
         with pytest.raises(SystemExit, match="never repeated"):
             G.open_run(out, cfg, resume)
+
+
+def test_a_crash_after_the_last_step_but_before_the_record_is_finished_without_training(tmp_path, straight):
+    from safetensors.torch import load_file, save_file
+
+    out = tmp_path / "run"
+    run(out)
+    trainer = run(out, resume=True)  # the last checkpoint is there; the record that ends a run was never written
+    assert trainer.state.global_step == 6 and not trainer.diverged and same(straight, out)
+    assert not G.read_jsonl(out / "answers.redone.jsonl")
+    weights = str(out / "checkpoints/checkpoint-6/adapter_model.safetensors")
+    save_file({k: v * math.nan for k, v in load_file(weights).items()}, weights)
+    assert run(out, resume=True).diverged
 
 
 def test_a_partial_checkpoint_is_not_used(tmp_path):

@@ -1,6 +1,8 @@
-"""A tiny model, a word-level tokenizer and a stand-in for the vLLM engine, to run the GRPO trainer on the CPU."""
+"""A tiny model, a word-level tokenizer and stand-ins for the vLLM engine and the evaluation, to run M7 on the CPU."""
 
+import json
 import random
+from pathlib import Path
 from types import SimpleNamespace
 
 import networkx as nx
@@ -61,13 +63,35 @@ def answer(ident: str, words: str = "because it says so") -> str:
     return f"<think> {words} </think> <answer> {ident} </answer>"
 
 
+def evaluate(adapter: Path, out: Path, task: str, samples: int, pool: list[dict] | None = None) -> None:
+    """Stands in for scripts/run_eval.py and writes the same files. On Dev-Select Model A is always right, and every
+    other model gives one of six answers. On other tasks all models are always right."""
+    from open_pools import id_hash
+    from run_eval import CAP, SAMPLING, adapter_info
+
+    from ctirl.eval.answer_types import outcome
+
+    pool, info, rows = pool or items(30), adapter_info(adapter), []
+    for i in pool:
+        for n in range(samples):
+            rng = random.Random(f"{info['adapter_sha256']} {i['id']} {n}")
+            known = 6 if task == "dev-select" and out.name != "model_a" else 1
+            kind = outcome(answer(rng.choice(ANSWERS[i["family"]][:known])), i, GRAPHS)
+            rows.append({"id": i["id"], "family": i["family"], "sample": n, "outcome_4096": kind, "outcome_1024": kind})
+    out.mkdir(parents=True, exist_ok=True)
+    cfg = {"system": "adapter", "samples": samples, "sampling": SAMPLING, "cap": CAP, "limit": None, "adapter": info,
+           "pool_ids_sha256": {task: id_hash(i["id"] for i in pool)}}
+    (out / "config.json").write_text(json.dumps(cfg))
+    (out / f"{task}.jsonl").write_text("".join(json.dumps(r) + "\n" for r in rows))
+
+
 class Engine:
     """Stands in for vllm.LLM. The answer depends only on the prompt, the seed of the request and the synced weights."""
 
     made = []
 
     def __init__(self, **kwargs):
-        self.kwargs, self.weights, self.calls = kwargs, {}, []
+        self.kwargs, self.weights, self.calls, self.sampling = kwargs, {}, [], set()
         loader = SimpleNamespace(load_weights=self.load)
         runner = SimpleNamespace(model=loader)
         worker = SimpleNamespace(model_runner=runner)
@@ -85,6 +109,7 @@ class Engine:
     def generate(self, prompts, sampling_params=None, use_tqdm=True, **_):
         params = sampling_params if isinstance(sampling_params, list) else [sampling_params] * len(prompts)
         self.calls.append([p.seed for p in params])
+        self.sampling |= {(p.temperature, p.top_p, p.top_k, p.min_p) for p in params}
         state = sum(self.weights.values())
         return [self.one(p["prompt_token_ids"], s, state) for p, s in zip(prompts, params, strict=True)]
 

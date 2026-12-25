@@ -1,6 +1,7 @@
 """M7: the pruned pool, both versions of R read from their file, owner decisions. Made-up rollouts; no GPU, no real prompt."""
 # ruff: noqa: E501
 
+import contextlib
 import json
 import random
 import re
@@ -103,9 +104,8 @@ def test_model_a_is_the_seed_42_model_of_a_clear_winner_or_the_one_that_the_owne
 
 
 def test_rollouts_of_other_settings_models_or_prompts_are_refused(tmp_path):
-    from run_eval import SAMPLING
-
-    cfg = {"system": "adapter", "samples": 8, "sampling": SAMPLING, "cap": 4096, "limit": None, "adapter": {"adapter_sha256": "a"},
+    shared = P.open_pools.GRPO_SAMPLING
+    cfg = {"system": "adapter", "samples": 8, "sampling": shared, "cap": 4096, "limit": None, "adapter": {"adapter_sha256": "a"},
            "pool_ids_sha256": {"grpo-train": P.open_pools.id_hash(i["id"] for i in ITEMS)}}
     rows = [{"id": k, "mode": "sampled", "sample": n, "completion": c, "gold": "WRONG"} for k, v in rollouts().items() for n, c in enumerate(v[2])]
 
@@ -123,7 +123,7 @@ def test_rollouts_of_other_settings_models_or_prompts_are_refused(tmp_path):
         read(filtered, [r for r in rows if r["id"] != "p008"])
     with pytest.raises(SystemExit, match="8 answers"):  # one is missing although nothing was to be left out
         read(rows=[r for r in rows if r["id"] != "p007"])
-    for change in ({"samples": 5}, {"cap": 1024}, {"limit": 100}, {"system": "b1"}, {"sampling": {"temperature": 1.0}}, {"prompt_tokens_max": 1024}, {"prompt_tokens_min": 1536}):
+    for change in ({"samples": 5}, {"cap": 1024}, {"limit": 100}, {"system": "b1"}, {"sampling": shared | {"temperature": 1.2}}, {"prompt_tokens_max": 1024}, {"prompt_tokens_min": 1536}):
         with pytest.raises(SystemExit, match="other settings"):
             read(cfg | change)
     with pytest.raises(SystemExit, match="not from Model A"):
@@ -144,7 +144,7 @@ def test_the_whole_command_from_the_rollouts_to_the_frozen_pool(repo, monkeypatc
     sft_model(repo, "quote_42")
     (repo / "outputs/m6/choice_result.json").write_text('{"winner": "quote", "clear": false}')
     decide(repo, "| D20 | Model A is quote_42 | Owner |")
-    cfg = {"system": "adapter", "samples": 8, "sampling": run_eval.SAMPLING, "cap": 4096, "limit": None, "prompt_tokens_max": 1536,
+    cfg = {"system": "adapter", "samples": 8, "sampling": P.open_pools.GRPO_SAMPLING, "cap": 4096, "limit": None, "prompt_tokens_max": 1536,
            "adapter": {"adapter_sha256": P.open_pools.sha(b"quote_42")}, "pool_ids_sha256": {"grpo-train": P.open_pools.id_hash(i["id"] for i in ITEMS)}}
     (repo / "prune").mkdir()
     (repo / "prune/config.json").write_text(json.dumps(cfg))
@@ -156,6 +156,13 @@ def test_the_whole_command_from_the_rollouts_to_the_frozen_pool(repo, monkeypatc
     monkeypatch.setattr(P.A, "cut_completions", lambda prompts, limit: None)
     monkeypatch.setattr(run_eval, "pinned_graphs", lambda: tiny.GRAPHS)
     files, check = [repo / f for f in (P.POOL, P.CONTROL, P.MANIFEST)], [str(repo / "prune"), "--model-a", "D20"]
+    for temperature, passed, stopped in ((1.0, False, True), (1.0, True, False), (0.6, False, False)):  # as in the evaluation: no test needed
+        with monkeypatch.context() as m, contextlib.suppress(SystemExit):  # the command itself stops later: without a decision there is no Model A
+            m.setitem(P.open_pools.GRPO_SAMPLING, "temperature", temperature)
+            m.setattr(P, "temperature_test", lambda passed=passed: passed)
+            P.main(check[:1])
+        assert ("test of the training temperature (D93) has not passed" in capsys.readouterr().out) is stopped
+    monkeypatch.setattr(P, "temperature_test", lambda: True)
     with pytest.raises(SystemExit, match="no Model A"):
         P.main(check[:1])
     assert P.main(check) == 1 and "the plan says 13" in capsys.readouterr().out
@@ -171,6 +178,7 @@ def test_the_whole_command_from_the_rollouts_to_the_frozen_pool(repo, monkeypatc
     assert P.main([*check, "--freeze", "D1"]) == 0 and all(f.exists() for f in files)
     source = json.loads(files[2].read_text())["source"]
     assert (source["model_a"], source["model_a_decision"], source["too_long"]) == ("outputs/m6/sft/quote_42/adapter", "D20", 1)
+    assert source["sampling"] == P.open_pools.GRPO_SAMPLING
     git(repo, "add", P.MANIFEST)
     git(repo, "commit", "-qm", "freeze")
     assert "p007" not in {i["id"] for i in P.load(tiny.GRAPHS, repo)[0]}
@@ -247,7 +255,8 @@ def test_below_3000_prompts_or_without_a_version_of_r_it_stops():
 def test_training_gets_prompts_only_from_the_committed_frozen_pool(repo, monkeypatch):
     found = P.section_3(rollouts(), tiny.GRAPHS)
     found["control"]["version"] = "even"
-    source = {"model_a": "m", "adapter_sha256": "a", "rollouts_sha256": "r", "samples": 8, "prompts": 60, "too_long": 0}
+    source = {"model_a": "m", "adapter_sha256": "a", "rollouts_sha256": "r", "samples": 8, "prompts": 60, "too_long": 0,
+              "sampling": dict(P.open_pools.GRPO_SAMPLING), "texts_sha256": P.text_hash([i for i in ITEMS if i["id"] in found["ids"]])}
     with pytest.raises(SystemExit, match="not frozen"):
         P.load(tiny.GRAPHS, repo)
     manifest = P.freeze(found, source, "D1", repo)
@@ -283,6 +292,12 @@ def test_training_gets_prompts_only_from_the_committed_frozen_pool(repo, monkeyp
         m.setattr(P, "MIN_KEPT", 3000)
         refused("stop and ask")
     with monkeypatch.context() as m:
+        m.setitem(P.open_pools.GRPO_SAMPLING, "temperature", 1.2)  # pruning and training cannot differ
+        refused("sampled in another way than training")
+    with monkeypatch.context() as m:
+        m.setattr(P.open_pools, "load", lambda task: [i | {"prompt": i["prompt"] + " so"} if i["id"] == "p021" else i for i in ITEMS])
+        refused("not the same as when the pool was frozen")
+        m.setattr(P, "text_hash", lambda items: source["texts_sha256"])
         m.setattr(P.open_pools, "load", lambda task: [i | {"gold": "CWE-9"} if i["id"] == "p021" else i for i in ITEMS])
         refused("1 gold IDs are not active")
     assert len(P.load(tiny.GRAPHS, repo)[0]) == 55
@@ -293,6 +308,15 @@ def test_the_pools_are_read_only_through_open_pools():
         text = (ROOT / path).read_text()
         assert not re.search(r"data/m4|m4_pools|m4_dedup|pool_items|sealed|dev-accept", text, re.IGNORECASE), path
     assert re.findall(r"open_pools\.load\((.*?)\)", (ROOT / "scripts/m7_pool.py").read_text()) == ['"grpo-train"'] * 2
+
+
+def test_the_temperature_test_is_the_one_of_d93(monkeypatch):
+    asked = []
+    for code, passed in ((0, True), (3, False), (1, False)):  # 3: it failed; 1: its answers are missing
+        monkeypatch.setattr(P.subprocess, "run", lambda command, code=code, **k: asked.append(command) or subprocess.CompletedProcess(command, code))
+        assert P.temperature_test() is passed
+    assert asked[0] == [sys.executable, str(ROOT / "scripts/m6_mixed.py"), "--temperature-test"]
+    assert '["--temperature-test"]' in (ROOT / "scripts/m6_mixed.py").read_text()
 
 
 def test_the_prompt_is_the_one_of_the_evaluation():

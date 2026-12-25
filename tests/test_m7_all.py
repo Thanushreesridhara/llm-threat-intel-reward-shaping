@@ -1,0 +1,400 @@
+"""M7, scripts/m7_all.py: the order, the two planned stops, crashes, refusals, and the whole milestone in small. No GPU."""
+# ruff: noqa: E501
+
+import contextlib
+import fcntl
+import io
+import json
+import os
+import re
+import shutil
+import signal
+import subprocess
+import sys
+import time
+from pathlib import Path
+from types import SimpleNamespace
+
+import pytest
+import tiny_world
+
+import m7_accept as A  # isort: skip  # tiny_world has added scripts/ to the path
+import m7_all as Y  # isort: skip
+
+G, P, V, X = tiny_world.G, tiny_world.P, tiny_world.V, tiny_world.X
+ROOT, git, commit, write, tiny = tiny_world.ROOT, tiny_world.git, tiny_world.commit, tiny_world.write, tiny_world.tiny
+RUN = ["--smoke", "D1", "--train", "D2"]
+
+
+# --- the order, with steps that only leave their files behind ---------------------------------------------------------
+
+
+class Steps:
+    """Stands in for `launch`. `faults` maps a step to what its next starts do: a line and an exit code instead of its work."""
+
+    def __init__(self, root: Path):
+        self.root, self.started, self.faults, self.moved, self.go = root, [], {}, True, True
+
+    def __call__(self, command: list[str], log: Path, lock) -> tuple[int, list[str]]:
+        words = [w for w in command if w not in (sys.executable, "-u", "bash")]
+        name = " ".join(w.removeprefix("scripts/") for w in words)
+        self.started.append(name)
+        key = next((k for k in self.faults if k in name and self.faults[k]), None)
+        if key:
+            fault = self.faults[key].pop(0)
+            if step := fault.get("checkpoint"):
+                run = self.run(words)
+                write(run, "config.json", json.dumps({"code": G.code_hash(self.root)}))
+                for file in G.CHECKPOINT_FILES:
+                    write(run, f"checkpoints/checkpoint-{step}/{file}", "")
+            return fault["code"], ["something", fault["line"]]
+        return self.work(words)
+
+    def run(self, words: list[str]) -> Path:
+        return X.OUT / "runs/{}_{}".format(*(words[words.index(k) + 1] for k in ("--arm", "--seed")))
+
+    def work(self, words: list[str]) -> tuple[int, list[str]]:
+        kind = words[1] if words[0] == "scripts/m7_grpo.py" else words[0]
+        if kind == "scripts/m7_smoke.sh":
+            timing = {"mean_step_seconds": 18.0, "c1_step_seconds": [108.0], "hours_500_steps": 2.5}
+            write(X.smoke_folder(P.load_manifest(self.root)), "result.json", json.dumps({"passed": True, "timing": timing}))
+        elif kind == "seeds":
+            write(self.root, X.SEEDS, json.dumps({"seeds": [42, 1337, 7]}))
+        elif kind == "train":
+            write(self.run(words), "config.json", json.dumps({"code": G.code_hash(self.root)}))
+            write(self.run(words), "runs.jsonl", json.dumps({"adapter_sha256": "x"}) + "\n")
+        elif kind == "devselect" and "--model-a" in words:
+            write(X.OUT, "devselect/model_a/dev-select.jsonl", "")
+        elif kind == "devselect":
+            write(self.run(words), "devselect.jsonl", "")
+        elif kind == "scripts/m7_moved.py":
+            write(X.OUT, "moved.json", json.dumps({"moved": dict.fromkeys(X.MAIN, self.moved)}))
+            return (0, ["C: moved"]) if self.moved else (3, ["C: not moved", "STOP AND ASK: no arm has moved from Model A"])
+        elif kind == "scripts/m7_accept.py":
+            write(X.OUT, "accept.json", json.dumps({"go": self.go}))
+            return (0, ["GO to M10"]) if self.go else (3, ["NO-GO: stop and ask"])
+        return 0, ["done"]
+
+
+@pytest.fixture
+def plan(tmp_path, monkeypatch):
+    """A scratch repository with a frozen pool, and steps that only leave their files behind."""
+    git(tmp_path, "init", "-q")
+    manifest = {"shallow": {"runs": True, "correlation_with_c": 0.9}, "ids_sha256": "i", "files_sha256": {P.CONTROL: "r"}, "source": {"adapter_sha256": "a"}}
+    write(tmp_path, P.MANIFEST, json.dumps(manifest))
+    commit(tmp_path, P.MANIFEST)
+    launch = Steps(tmp_path)
+    for module, name, value in ((Y, "ROOT", tmp_path), (X, "ROOT", tmp_path), (X, "OUT", tmp_path / "outputs/m7"), (Y, "launch", launch), (Y, "in_the_way", lambda: None)):
+        monkeypatch.setattr(module, name, value)
+    return launch
+
+
+def names(started: list[str]) -> list[str]:
+    """'m7_grpo.py train --arm C --seed 42 --go D2' becomes 'train C 42'."""
+    return [re.sub(r"m7_grpo\.py |--arm |--seed |--go D2| D1$|\.py|\.sh", "", s).strip() for s in started]
+
+
+def seed(number: int, *arms: str) -> list[str]:
+    return [f"{kind} {arm} {number}" for arm in arms for kind in ("train", "devselect")]
+
+
+def test_everything_runs_in_the_order_of_the_plan_with_two_planned_stops(plan, capsys):
+    assert Y.main(RUN) == 0
+    assert names(plan.started) == ["m7_smoke", "seeds"]
+    out = capsys.readouterr().out
+    assert f"STOP as planned: commit {X.SEEDS}, then start the same command again. 14 runs and about" in out
+    assert Y.main(RUN) == 0 and len(plan.started) == 2  # still not committed
+    commit(plan.root, X.SEEDS)
+    # 13 runs of 500 steps x 18 s and C1 with 1,000 x 108 s, 5 Dev-Select passes per 500 steps and 14 on the last items, 3 minutes each
+    assert Y.hours_left() == f"14 runs and about {13 * 2.5 + 30 + 0.05 * (13 * 5 + 10 + 14):.0f} GPU hours left"
+
+    plan.started.clear()
+    assert Y.main(RUN) == 0
+    assert names(plan.started) == [*seed(42, "Bp", "C", "R"), "devselect --model-a", "m7_moved"]
+    assert "STOP as planned after seed 42" in capsys.readouterr().out
+
+    plan.started.clear()
+    assert Y.main(RUN) == 0  # started again: the rest without a stop
+    assert names(plan.started) == [*seed(42, "Bpp"), *seed(1337, "Bp", "C", "R", "Bpp"), *seed(7, "Bp", "C", "R", "Bpp"), *seed(42, "C1", "C2"), "m7_accept"]
+    out = capsys.readouterr().out
+    assert "GO to M10" in out and "M7 is finished" in out
+    assert Y.main(RUN) == 0 and names(plan.started)[-1] == "m7_accept" and len(plan.started) == 23  # nothing runs twice
+
+
+def test_the_order_is_the_one_that_the_training_script_enforces(plan):
+    """Every run that the runner starts is allowed at that moment by why_not_train."""
+    inner, asked = plan.work, []
+
+    def work(words):
+        if "train" in words:
+            arm, number = (words[words.index(k) + 1] for k in ("--arm", "--seed"))
+            asked.append(X.why_not_train(arm, int(number), P.load_manifest(plan.root)))
+        return inner(words)
+
+    plan.work = work
+    Y.main(RUN)
+    commit(plan.root, X.SEEDS)
+    assert (Y.main(RUN), Y.main(RUN)) == (0, 0)
+    assert asked == [None] * 14
+
+
+def test_b_double_prime_is_left_out_if_it_does_not_run(plan):
+    manifest = json.loads((plan.root / P.MANIFEST).read_text()) | {"shallow": {"runs": False, "correlation_with_c": 0.99}}
+    write(plan.root, P.MANIFEST, json.dumps(manifest))
+    commit(plan.root, P.MANIFEST)
+    Y.main(RUN)
+    commit(plan.root, X.SEEDS)
+    Y.main(RUN)
+    Y.main(RUN)
+    assert not [s for s in plan.started if "Bpp" in s] and len(plan.started) == 2 + 2 * 11 + 2 + 1
+
+
+def test_no_arm_has_moved_or_a_no_go_means_stop_and_ask(plan, capsys):
+    plan.moved = False
+    Y.main(RUN)
+    commit(plan.root, X.SEEDS)
+    assert Y.main(RUN) == 3 and "STOP AND ASK: no arm has moved" in capsys.readouterr().out
+    count = len(plan.started)
+    assert Y.main(RUN) == 3 and len(plan.started) == count  # starting it again does not get past it
+    assert "STOP AND ASK: no arm has moved" in capsys.readouterr().out
+    write(X.OUT, "moved.json", json.dumps({"moved": {"C": True}}))
+    plan.go = False
+    assert Y.main(RUN) == 3 and "NO-GO: stop and ask" in capsys.readouterr().out
+    assert Y.main(RUN) == 3 and plan.started[-1] == "m7_accept.py --go D2" and plan.started.count("m7_accept.py --go D2") == 1
+
+
+def ready(plan) -> None:
+    Y.main(RUN)
+    commit(plan.root, X.SEEDS)
+    plan.started.clear()
+
+
+def test_a_crashed_run_is_resumed_as_long_as_it_gets_on(plan, capsys):
+    ready(plan)
+    crash = {"line": "RuntimeError: made up", "code": 1}
+    plan.faults = {"train --arm C": [crash | {"checkpoint": 25}, crash | {"checkpoint": 75}, crash, crash | {"checkpoint": 100}, crash]}
+    assert Y.main(RUN) == 0
+    runs = [s for s in plan.started if "train --arm C " in s]
+    assert len(runs) == 6 and "--resume" not in runs[0] and all(s.endswith("--resume") for s in runs[1:])
+    out = capsys.readouterr().out
+    assert out.count("CRASHED train C_42, exit code 1: RuntimeError: made up") == 5 and "DONE train C_42" in out
+
+
+def test_two_crashes_at_the_same_point_stop_the_script(plan, capsys):
+    ready(plan)
+    crash = {"line": "RuntimeError: made up", "code": 1}
+    plan.faults = {"train --arm C": [crash | {"checkpoint": 25}, crash, crash]}
+    assert Y.main(RUN) == 1
+    assert len([s for s in plan.started if "train --arm C " in s]) == 3 and plan.started[-1].startswith("m7_grpo.py train --arm C")
+    assert "FAILED train C_42, exit code 1: RuntimeError: made up (see logs/m7_all_train_C_42.log)" in capsys.readouterr().out
+    assert Y.main(RUN) == 0  # started again by hand: it goes on from there
+
+
+@pytest.mark.parametrize(("line", "code", "word"), [("ABORT: needs --go with a committed owner decision", 1, "REFUSED"), ("STEP 7/500", -signal.SIGTERM, "STOPPED by hand"),
+                                                    ("STEP 7/500", -signal.SIGINT, "STOPPED by hand")])
+def test_a_refusal_or_a_run_stopped_by_hand_is_final(plan, capsys, line, code, word):
+    ready(plan)
+    plan.faults = {"train --arm C": [{"line": line, "code": code, "checkpoint": 25}]}
+    assert Y.main(RUN) == 1
+    assert len([s for s in plan.started if "train --arm C " in s]) == 1 and f"{word} train C_42" in capsys.readouterr().out
+
+
+def test_failed_gpu_checks_are_not_tried_again(plan, capsys):
+    plan.faults = {"m7_smoke": [{"line": "GPU CHECKS FAILED: no run may start", "code": 1}]}
+    assert Y.main(RUN) == 1 and names(plan.started) == ["m7_smoke"]
+    assert "FAILED GPU checks and timing run" in capsys.readouterr().out
+
+
+def test_changed_training_code_stops_before_the_gpu_checks_run_again(plan, capsys):
+    ready(plan)
+    assert Y.main(RUN) == 0
+    plan.started.clear()
+    write(plan.root, "uv.lock", "another package")
+    commit(plan.root, "uv.lock")
+    assert Y.main(RUN) == 3 and not plan.started
+    assert "the code has changed since the first runs" in capsys.readouterr().out
+
+
+def test_without_a_frozen_pool_nothing_starts(plan):
+    git(plan.root, "rm", "-q", "--cached", P.MANIFEST)
+    git(plan.root, "commit", "-qm", "x")
+    for argv in (RUN, ["--status"]):
+        with pytest.raises(SystemExit, match="not frozen"):
+            Y.main(argv)
+    assert not plan.started and not X.OUT.exists()
+
+
+def test_status_starts_nothing(plan, capsys):
+    assert Y.main(["--status"]) == 0
+    assert capsys.readouterr().out.splitlines() == ["done: 1 of 4 steps known so far", "next: GPU checks and timing run", "GPU hours left: known after the timing run"]
+    ready(plan)
+    capsys.readouterr()
+    assert Y.main(["--status"]) == 0 and "next: train Bp_42" in capsys.readouterr().out and not plan.started
+
+
+def test_it_waits_while_code_is_not_committed_or_the_gpu_is_in_use(tmp_path, monkeypatch, capsys):
+    git(tmp_path, "init", "-q")
+    write(tmp_path, "scripts/run_eval.py", "x")
+    write(tmp_path, "notes.md", "x")  # other files do not matter
+    used, slept = iter([9000, 8000, 100]), []
+
+    def sleep(seconds):
+        slept.append(seconds)
+        if len(slept) == 2:
+            commit(tmp_path, "scripts/run_eval.py")
+
+    monkeypatch.setattr(Y, "ROOT", tmp_path)
+    monkeypatch.setattr(X, "ROOT", tmp_path)
+    monkeypatch.setattr(X, "Vram", lambda: SimpleNamespace(start_mib=next(used)))
+    monkeypatch.setattr(Y.time, "sleep", sleep)
+    Y.wait()
+    lines = [x.split(" ", 2)[2] for x in capsys.readouterr().out.splitlines()]
+    assert lines == ["WAIT: not committed (scripts/run_eval.py)", "WAIT: the GPU is in use (9000 MiB)"] and len(slept) == 4
+
+
+# --- a real process ---------------------------------------------------------------------------------------------------
+
+
+def test_a_step_gets_the_clean_environment_and_keeps_the_lock(tmp_path, monkeypatch):
+    monkeypatch.setattr(Y, "ROOT", tmp_path)
+    monkeypatch.setattr(X, "CLEAN", os.environ | {"MARK": "clean"})
+    monkeypatch.setenv("MARK", "changed for training")
+    with (tmp_path / "lock").open("w") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        body = f"import os, sys; print(os.environ['MARK']); print('x' * 3, file=sys.stderr); os.fstat({lock.fileno()}); sys.exit(7)"
+        for _ in range(2):  # the second start returns only its own lines
+            assert Y.launch([sys.executable, "-u", "-c", body], tmp_path / "logs/a.log", lock) == (7, ["clean", "xxx"])
+    assert (tmp_path / "logs/a.log").read_text().count("--- ") == 2
+
+
+def test_a_running_step_outlives_the_runner_and_no_second_runner_starts(tmp_path):
+    body = "import time; print('begun', flush=True); time.sleep(3); print('step done', flush=True)"
+    runner = f"""
+import sys
+from pathlib import Path
+sys.path.insert(0, {str(ROOT / "scripts")!r})
+import fcntl, m7_all as Y
+Y.ROOT = Path({str(tmp_path)!r})
+with open(Y.ROOT / "lock", "w") as lock:
+    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    Y.launch([sys.executable, "-c", {body!r}], Y.ROOT / "step.log", lock)
+"""
+    process, log = subprocess.Popen([sys.executable, "-c", runner]), tmp_path / "step.log"
+    until = time.time() + 60
+    while not (log.exists() and "begun" in log.read_text()):
+        assert time.time() < until and process.poll() is None
+        time.sleep(0.05)
+    process.kill()
+    process.wait()
+    with (tmp_path / "lock").open("w") as lock:
+        with pytest.raises(BlockingIOError):
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        fcntl.flock(lock, fcntl.LOCK_EX)  # free as soon as the step has ended
+    assert log.read_text().splitlines()[-1] == "step done"
+
+
+def test_only_one_runner_at_a_time(plan, capsys):
+    X.OUT.mkdir(parents=True)
+    with (X.OUT / "m7_all.lock").open("w") as other:
+        fcntl.flock(other, fcntl.LOCK_EX)
+        assert Y.main(RUN) == 1 and "still running" in capsys.readouterr().out and not plan.started
+        assert Y.main(["--status"]) == 0 and "running: GPU checks" in capsys.readouterr().out
+    assert Y.main(["--status"]) == 0 and "next: GPU checks" in capsys.readouterr().out
+
+
+def test_the_script_of_the_gpu_checks_runs_every_leg_and_stops_at_the_first_failure(tmp_path):
+    (tmp_path / "scripts").mkdir()
+    (tmp_path / ".venv/bin").mkdir(parents=True)
+    shutil.copy(ROOT / "scripts/m7_smoke.sh", tmp_path / "scripts")
+    python = tmp_path / ".venv/bin/python"
+    python.write_text('#!/bin/sh\necho "$@" >> calls\ncase "$*" in *"$FAIL"*) echo "ABORT: made up"; exit 1;; esac\n')
+    python.chmod(0o755)
+
+    def run(fail: str) -> tuple[int, list[str], str]:
+        (tmp_path / "calls").unlink(missing_ok=True)
+        done = subprocess.run(["bash", "scripts/m7_smoke.sh", "D1"], cwd=tmp_path, env=os.environ | {"FAIL": fail}, capture_output=True, text=True)
+        return done.returncode, (tmp_path / "calls").read_text().splitlines(), done.stdout.splitlines()[-1]
+
+    want = [f"-u scripts/m7_grpo.py smoke {leg} --go D1" for leg in ("beta0", *X.LEGS)]
+    assert run("none")[:2] == (0, [*want, "scripts/m7_grpo.py verdict"])
+    assert run("repeat") == (1, want[:3], "ABORT: made up")  # the runner sees the refusal of a leg as its last line
+
+
+# --- the whole milestone in small -------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def small(tmp_path):
+    """The real steps on the tiny world, two seeds and 4 steps per run. Each process becomes a call in this one."""
+    with tiny_world.world(tmp_path, shallow=0.5) as root, pytest.MonkeyPatch.context() as m:
+        write(root, A.RULE, "rule")
+        commit(root, A.RULE)
+
+        def in_this_process(command: list[str], log: Path, lock) -> tuple[int, list[str]]:
+            assert command[:2] == [sys.executable, "-u"]
+            main = {"m7_grpo.py": X.main, "m7_moved.py": lambda argv: V.main(), "m7_accept.py": A.main}[Path(command[2]).name]
+            shown = io.StringIO()
+            with contextlib.redirect_stdout(shown):
+                try:
+                    code = main(command[3:])
+                except SystemExit as e:
+                    print(e)
+                    code = 1
+                except MemoryError as e:
+                    print(f"MemoryError: {e}")
+                    code = 1
+            return code, shown.getvalue().splitlines()
+
+        def evaluate(command: list[str], log: Path) -> bool:
+            if Path(command[2]).name == "m7_accept.py":
+                name = command[command.index("--answer") + 1]
+                adapter = X.model_a((None, None, P.load_manifest(root))) if name == "model_a" else X.OUT / f"runs/{name}/adapter"
+                tiny.evaluate(adapter, X.OUT / f"accept/{name}", "dev-accept", 5)
+            else:
+                a = dict(zip(command[3::2], command[4::2], strict=True))
+                tiny.evaluate(Path(a["--adapter"]), Path(a["--out"]), a["--tasks"], int(a["--samples"]))
+            return True
+
+        for module, name, value in ((Y, "ROOT", root), (A, "ROOT", root), (A, "accept_items", lambda: tiny.items(30)), (Y, "launch", in_this_process), (Y, "in_the_way", lambda: None),
+                                    (X, "evaluate", evaluate), (X, "ALL_SEEDS", (42, 1337))):
+            m.setattr(module, name, value)
+        m.setitem(G.COMMON, "steps", 4)
+        m.setitem(G.ARMS["C1"], "steps", 6)
+        m.setitem(G.SETTINGS, "save_steps", 2)
+        timing = {"mean_step_seconds": 18.0, "c1_step_seconds": [108.0], "hours_500_steps": 2.5, "steps": 40}
+        write(X.smoke_folder(P.load_manifest(root)), "result.json", json.dumps({"passed": True, "timing": timing}))
+        yield root
+
+
+def test_the_whole_milestone_in_small_with_a_crash_on_the_way(small, capsys, monkeypatch):
+    assert Y.main(RUN) == 0 and "2 seeds. Commit" in capsys.readouterr().out
+    commit(small, X.SEEDS)
+    assert Y.main(["--smoke", "D1", "--train", "D1"]) == 1  # the wrong decision: refused by the step itself
+    assert "REFUSED train Bp_42" in capsys.readouterr().out and not (X.OUT / "runs").exists()
+
+    one, calls = tiny.Engine.one, []
+
+    def crash(*a):
+        calls.append(1)
+        if len(calls) == (4 + 2) * 48 + 5:  # in step 3 of the second run, after its first checkpoint
+            raise MemoryError("made up")
+        return one(*a)
+
+    monkeypatch.setattr(tiny.Engine, "one", staticmethod(crash))
+    assert Y.main(RUN) == 0
+    out = capsys.readouterr().out
+    assert out.count("CRASHED") == 1 and "CRASHED train C_42, exit code 1: MemoryError: made up" in out
+    records = G.read_jsonl(X.OUT / "runs/C_42/runs.jsonl")
+    assert [(r["from_step"], r["step"], r["loaded_exactly"]) for r in records] == [(2, 4, True)]
+    assert "B': moved\nC: moved\nR: moved\n" in out and "STOP as planned after seed 42" in out
+    assert not list((X.OUT / "runs").glob("*_1337"))
+
+    assert Y.main(RUN) == 0
+    out = capsys.readouterr().out
+    want = [f"{a}_{s}" for s in (42, 1337) for a in ("Bp", "C", "R", "Bpp")] + ["C1_42", "C2_42"]
+    assert sorted(p.name for p in (X.OUT / "runs").iterdir()) == sorted(want) and all(G.finished(X.OUT / f"runs/{n}") for n in want)
+    assert re.findall(r"START train (\w+)", out) == want[3:] and "GO to M10" in out and "M7 is finished" in out
+    codes = {json.loads(p.read_text())["settings_hash"] for p in (X.OUT / "runs").glob("*_1337/config.json")}
+    assert len(codes) == 1  # B', C, R and B'' of one seed trained with the same settings
+    assert json.loads((X.OUT / "accept.json").read_text())["valid_format"] == dict.fromkeys(want, 1.0)
+    assert Y.main(["--status"]) == 0 and "nothing, M7 is finished" in capsys.readouterr().out

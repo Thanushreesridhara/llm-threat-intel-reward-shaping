@@ -8,8 +8,9 @@ reports/M7_plan.md). Runs no model.
   --model-a D98                          names Model A when the choice of D87 was not clear: a committed owner decision that says
                                          "Model A is quote_42" (the name of a folder in outputs/m6/sft)
 
-ROLLOUT_DIR is the --out folder of: run_eval.py --system adapter --adapter MODEL_A --tasks grpo-train --samples 8, with or without
---prompt-tokens-max 1536
+ROLLOUT_DIR is the --out folder of: run_eval.py --system adapter --adapter MODEL_A --tasks grpo-train --samples 8 --training-sampling,
+with or without --prompt-tokens-max 1536. Model A has to answer as in training (GRPO_SAMPLING in scripts/open_pools.py). As long as that
+differs from the evaluation, the test of D93 has to have passed.
 
 Kept are the 6,000 GRPO prompts without the 13 over 1,536 tokens and without those that Model A gets right 8 times out of 8 within the
 first 1,024 tokens (D90, D91). The exit code is 3, stop and ask, if fewer than 3,000 are left or if no version of R is within its limits.
@@ -107,15 +108,20 @@ def too_long(items: list[dict], tok) -> set[str]:
     return {i["id"] for i, n in zip(items, lengths, strict=True) if n > MAX_PROMPT}
 
 
+def temperature_test() -> bool:
+    """D93: GRPO samples at another temperature than the evaluation only if the mixed prompts and the valid format have passed the test."""
+    return subprocess.run([sys.executable, str(Path(__file__).with_name("m6_mixed.py")), "--temperature-test"], capture_output=True).returncode == 0
+
+
 def read_rollouts(folder: Path, items: list[dict], adapter: str, long: set[str]) -> tuple[dict, str]:
     """{prompt: (family, gold ID, [8 completions])} without the prompts in `long`, and the hash of the file. Labels come from the frozen
     pool, not from the file. The long prompts may be missing from the file only if run_eval.py was told to leave them out."""
-    from run_eval import CAP, SAMPLING
+    from run_eval import CAP
 
     cfg, body = json.loads((folder / "config.json").read_text()), (folder / "grpo-train.jsonl").read_bytes()
     got = {k: cfg.get(k) for k in ("system", "samples", "sampling", "cap", "limit", "prompt_tokens_max", "prompt_tokens_min")}
     filtered = got["prompt_tokens_max"] is not None
-    want = {"system": "adapter", "samples": SAMPLES, "sampling": SAMPLING, "cap": CAP, "limit": None,
+    want = {"system": "adapter", "samples": SAMPLES, "sampling": open_pools.GRPO_SAMPLING, "cap": CAP, "limit": None,
             "prompt_tokens_max": MAX_PROMPT if filtered else None, "prompt_tokens_min": None}
     if got != want:
         raise SystemExit(f"ABORT: the rollouts were made with other settings: { {k: got[k] for k in want if got[k] != want[k]} }")
@@ -169,6 +175,11 @@ def problems(found: dict) -> list[str]:
 # --- freeze and load --------------------------------------------------------------------------------------------------
 
 
+def text_hash(items: list[dict]) -> str:
+    """Of everything that training reads about the prompts."""
+    return open_pools.sha(json.dumps(sorted([i["id"], i["family"], i["gold"], i["prompt"]] for i in items)))
+
+
 def freeze(found: dict, source: dict, decision: str, root: Path = ROOT) -> dict:
     """Writes the two local files and the manifest. Nothing that exists is overwritten."""
     if any((root / f).exists() for f in (POOL, CONTROL, MANIFEST)):
@@ -209,7 +220,11 @@ def load(graphs: dict, root: Path = ROOT) -> tuple[list[dict], dict, dict]:
         raise SystemExit("ABORT: the pruned pool has prompts that are not GRPO training prompts")
     if len(ids) < MIN_KEPT:
         raise SystemExit(f"ABORT: {len(ids)} prompts, the plan needs {MIN_KEPT}; stop and ask")
+    if manifest["source"]["sampling"] != open_pools.GRPO_SAMPLING:
+        raise SystemExit("ABORT: the rollouts were sampled in another way than training would sample now")
     kept = [items[i] for i in ids]
+    if text_hash(kept) != manifest["source"]["texts_sha256"]:
+        raise SystemExit("ABORT: the prompts are not the same as when the pool was frozen")
     if bad := sum(not is_active(graphs[i["family"]], normalise_id(i["gold"])) for i in kept):
         raise SystemExit(f"ABORT: {bad} gold IDs are not active entries of the pinned versions")
     return kept, control, manifest
@@ -250,7 +265,7 @@ def rewards_of(arm: str, graphs: dict, control: dict, seed: int) -> list:
 
 
 def main(argv: list[str] | None = None) -> int:
-    from run_eval import pinned_graphs
+    from run_eval import SAMPLING, pinned_graphs
 
     p = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     p.add_argument("rollouts", type=Path)
@@ -260,8 +275,11 @@ def main(argv: list[str] | None = None) -> int:
     if a.freeze and not approved(a.freeze, GO_FREEZE, ROOT):
         print(f"ABORT: --freeze needs a committed owner decision that says '{GO_FREEZE}'")
         return 1
-    if a.freeze and subprocess.run(["git", "status", "--porcelain", "src", *RULES], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip():
+    if a.freeze and subprocess.run(["git", "status", "--porcelain", "src", "scripts/open_pools.py", *RULES], cwd=ROOT, capture_output=True, text=True, check=True).stdout.strip():
         print("ABORT: the code is not committed")
+        return 1
+    if open_pools.GRPO_SAMPLING != SAMPLING and not temperature_test():
+        print("ABORT: the test of the training temperature (D93) has not passed: scripts/m6_mixed.py --temperature-test")
         return 1
     folder, adapter = model_a(a.model_a, ROOT)
     items = open_pools.load("grpo-train")
@@ -282,8 +300,9 @@ def main(argv: list[str] | None = None) -> int:
         print("STOP AND ASK: " + "; ".join(stop))
         return 3
     if a.freeze:
+        ids = set(found["ids"])
         source = {"model_a": folder, "model_a_decision": a.model_a or "D87", "adapter_sha256": adapter, "rollouts_sha256": digest, "samples": SAMPLES,
-                  "prompts": len(items), "too_long": len(long)}
+                  "sampling": open_pools.GRPO_SAMPLING, "texts_sha256": text_hash([i for i in items if i["id"] in ids]), "prompts": len(items), "too_long": len(long)}
         freeze(found, source, a.freeze, ROOT)
         print(f"FROZEN: {POOL}, {CONTROL} and {MANIFEST}. Commit the manifest; training refuses to start without it")
     return 0
