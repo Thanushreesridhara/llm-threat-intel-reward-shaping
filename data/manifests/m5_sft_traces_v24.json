@@ -1,0 +1,31 @@
+{
+ "file": "outputs/m5_v2/sft_traces_v24.jsonl (local, not committed)",
+ "sha256": "56fb9a61036db868c631341901a0cad4288f59c815e03842774a20d1fc477ffa",
+ "traces": 2702,
+ "prompts_with_trace": 1464,
+ "status": "FROZEN UNDER EXCEPTION D84. The 100-trace audit FAILED. This set has not passed the M5 quality checks.",
+ "exception_decision": "D84",
+ "audit_failed_criteria": {
+  "follows": "93 of 100, limit 95",
+  "relations correct in the pinned graph": "86 of 100, limit 95"
+ },
+ "audit_scores": {
+  "grounded": 97,
+  "follows": 93,
+  "no_gold_hint": 100,
+  "no_copy": 100,
+  "readable": 98,
+  "length": 100,
+  "relations correct in the pinned graph": 86
+ },
+ "independent_read": "3 clear failures of 30 (v6: [1], [17], [28]; limit 3); 8 of 30 under the stricter count that adds 'broader' on an ID with no children ([5], [11], [20], [24], [30]). Recorded under the exception D84, not as a passed check.",
+ "coverage_gates": "pass, after one fallback round",
+ "limitation": "No claim that the explanations of a model trained on this set are reliable.",
+ "teacher": "deepseek/deepseek-v4.1-flash-1214 via deepinfra/fp8, reasoning off (arm B settings)",
+ "prompt_version": "teacher-nonthink-v2-457198592705",
+ "samples_per_prompt": "8; 16 for the 625 fallback prompts",
+ "traces_from_fallback_samples": 124,
+ "prompts_with_fallback_traces": 89,
+ "rules": "D68, D72, D73, D74, D76, D78 and the D79 screen (docs/m5_extract_rule.md, docs/m5_extract_amendment.md)",
+ "max_traces_per_prompt": 2
+}

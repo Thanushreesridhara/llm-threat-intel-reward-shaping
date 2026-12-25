@@ -1,4 +1,4 @@
-# M7 plan: seed plan, prompts per step and wall-clock time (seeds and sweep approved 2026-12-24; nothing has run; no approved SFT set: v2 is a reference only, D75 correction)
+# M7 plan: seed plan, prompts per step and wall-clock time (seeds and sweep approved 2026-12-24; nothing has run; SFT uses v2.4 under the documented exception D84: its audit failed)
 
 The owner approved the seed plan and the sweep design on 2026-12-24 (D73). Nothing here has run, and M7 has not started. Time figures come from [reports/week1_profile.md](week1_profile.md) (measured: 110.5 s per step at 8 prompts per step, 56.2 s at 4, G=6, completion cap 1,024). They scale linearly with prompts per step (13.8 s per prompt per step); values for 16 and 32 prompts per step are **extrapolated, not measured**. Real post-SFT completions are probably shorter, so these lean high. One GPU runs one job at a time (12.6 GB device peak of 16 GB), so all times add.
 
@@ -33,14 +33,54 @@ Profile baseline: 8 prompts per step (G=6). Larger values lower the gradient var
 | Extra seeds 7 and 2024 (6 runs, only under the rule above) | +92.4 h | +184.3 h | +368.6 h |
 
 Other items (do not depend on prompts per step):
-- Three SFT runs (A): about 0.3 h each, **assumed**. The frozen v2 set (2,759 traces, 1,443 prompts) is about 0.79 M tokens per epoch (the v1 figure of 0.76 M for 2,658 traces, scaled by trace count; not re-measured), two epochs; the throughput of 1,500 to 3,000 tokens per second is a guess, to be measured at M6.
+- Three SFT runs (A): about 0.3 h each, **assumed**, plus one comparison run (section 5). The frozen v2.4 set (2,702 traces, 1,464 prompts) is 0.75 M tokens per epoch (prompt plus trace, counted with the Qwen tokenizer, chat template not included), two epochs; the throughput of 1,500 to 3,000 tokens per second is a guess, to be measured at M6.
 - Dev evaluation: about 15 min per 250-item pass (estimate from B1: about 3.2 s per prompt for four generations at 4,096 tokens; trained models may be faster). Five checkpoint passes per run and one Dev-Accept pass at the end: about 1.5 h per run, 13.5 h for the 9 final runs.
 - Optional LR sensitivity (5e-6, 1e-5, 2e-5; one seed; B', B'', C; 100 steps each; Dev-Select only): 9 runs of 3.1 h, 27.6 h at 8 prompts per step. It needs a separate approval, as the brief says, and is not in the totals.
 
-**Totals at 8 prompts per step:** final GRPO 138.6 h + ablations 46.1 h + SFT 1 h + evaluation about 13.5 h + sweep about 14 h = **about 213 GPU hours, about 9 days of continuous running.** If 16 wins: final runs 276.5 h + ablations 92.1 h + SFT 1 h + evaluation 13.5 h + sweep 14 h = **about 397 h, about 16.5 days.** If 32 wins (not recommended): about 781 h (32.5 days); I would stop and ask first. Extra seeds, if triggered, add about 100 h at 8.
+**Totals at 8 prompts per step:** final GRPO 138.6 h + ablations 46.1 h + SFT 1 h + evaluation about 13.5 h + sweep about 14 h = **about 213 GPU hours (the comparison run of section 5 adds about 1 h), about 9 days of continuous running.** If 16 wins: final runs 276.5 h + ablations 92.1 h + SFT 1 h + evaluation 13.5 h + sweep 14 h = **about 397 h, about 16.5 days.** If 32 wins (not recommended): about 781 h (32.5 days); I would stop and ask first. Extra seeds, if triggered, add about 100 h at 8.
 
 ## 4. Status
 1. Seed plan: approved by the owner (D73). Extra seeds: only under the rule in section 1.
 2. Sweep: approved as above (B' only, 8 and 16, 32 only if 16 clearly helps).
-3. The SFT prompt decision is made (D73: the supported-ID wording). **There is no approved SFT set yet. The v2 trace set must not be used for SFT (correction to D75, 2026-12-24): the owner's read had 4 clear failures, not 3, and the gate is at most 3.** It stays frozen as a reference only: 2,759 traces for 1,443 of 2,000 prompts, SHA-256 `b78e4402...` (`data/manifests/m5_sft_traces_v2.json`; the file stays local). The 100-trace audit passed all six criteria. v1 stays frozen and is not merged with v2. The A models are trained on the set that replaces v2, once it is frozen. M6 waits for the owner's go. M7 does not start before M6 is accepted.
-4. Known limit of the v2 set, to weigh before M6: wrong relation claims such as "a more specific child such as CWE-191" appear in about 9 of 100 audited traces (see D75).
+3. The SFT prompt decision is made (D73: the supported-ID wording). **SFT uses v2.4** (2,702 traces, 1,464 of 2,000 prompts, SHA-256 `56fb9a61...`, `data/manifests/m5_sft_traces_v24.json`; the file stays local). **It is a documented exception (D84): v2.4 failed the 100-trace audit** (answer follows 93, relations correct 86, limit 95 each). v1 and v2 stay frozen as references, are not used for SFT and are not merged.
+4. M6 has not started. It waits for the owner's go, and for the choice rule in section 5. M7 does not start before M6 is accepted.
+5. **Limitation for every report and the paper: no claim that the model's explanations are reliable.** Every arm starts from the same SFT model for a given seed, so the comparison between arms does not depend on which arm got the flawed traces. It is still possible that the flaw interacts with a reward; this design cannot show that.
+
+## 5. Comparison SFT run (approved as a plan, D85; the choice rule is a DRAFT until the owner approves it; nothing has run)
+
+**Question.** Do the teacher's explanations help, given that some of them are wrong? One extra SFT run answers it.
+
+| | Run T (default) | Run Q (comparison) |
+|---|---|---|
+| Prompts and answers | v2.4 | the same 2,702 rows, same order |
+| Reasoning | the teacher's text | built by code: a verbatim quote plus the official ID name |
+| Settings and seed | M6 settings, seed 42 | identical |
+
+**How code builds the reasoning (draft).** `The text says: "<quote>". This matches <ID>, <official name>.` No other sentence, no relation between IDs, no model call.
+- Quote: the longest run of words that the description shares with the teacher's think block, copied from the description. If it has fewer than 4 words (280 of 2,702 rows), the first sentence of the description, cut at 30 words.
+- Name: from the pinned ATT&CK v17.1 and CWE 4.17 files.
+- For 531 of the 1,238 prompts with two rows, both rows get the same quote and so the same text. Both stay, so that each prompt has the same weight and the number of steps is equal.
+- The rule and its code are hashed and tested on made-up sentences before the set is built.
+
+**Data for the choice.** The validation set only. Proposed: Dev-Select (250 items), so that Dev-Accept stays untouched for the comparison between arms. No benchmark, no sealed pool.
+
+**Draft choice rule.**
+1. Measure: exact match with the gold ID per item, averaged over the generations of that item, with the same sampling settings and seeds for both runs.
+2. Difference Q minus T, paired by item, 95% interval from the paired bootstrap (`src/ctirl/eval/stats.py`, 1,000 resamples, seed 42).
+3. **v2.4 stays unless the lower end of that interval is above 0** and the format validity of Q is not more than 1 point below T.
+4. Any other result, a tie included, keeps v2.4. No third variant, no second try with another quote rule.
+5. If Q wins, all three seeds of Model A are trained on the Q set.
+
+**Reported for both, not part of the choice:**
+- format validity;
+- rate of false relations in the outputs: outputs with at least one relation claim that is false in the pinned graph, as a share of all outputs and of the outputs that state a relation. It uses the existing code checks (D73, D74, D76, D77) plus "broader" or "parent" for an ID with no children. That last check is new, so it is hashed and read by hand first. The code cannot read every sentence, so the rate is a lower bound. Q should be near 0 by construction;
+- accuracy by family and by leaf or parent-level label, and the length of the think block.
+
+**Limits, stated before the run.**
+- One seed. The interval covers the choice of items, not the variation between SFT runs.
+- 250 items find only a large difference: if the two runs disagree on 20% of the items, the difference must be about 5.5 points. With all 500 validation items it would be about 4 points.
+- Q gives much shorter reasoning. If Q wins, the GRPO runs start from short outputs, which changes their length and time figures.
+
+**Cost.** About 0.3 h of SFT (assumed) and about 0.5 h to evaluate both runs on Dev-Select. No paid calls.
+
+**Open for the owner:** (a) approve or change the choice rule; (b) Dev-Select only, or all 500 validation items; (c) the 1-point margin on format validity, which is my number.

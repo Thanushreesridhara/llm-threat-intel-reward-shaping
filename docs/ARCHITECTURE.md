@@ -20,7 +20,7 @@ The research reasoning stays in its own documents. Read them for the why:
 | M2 | Reward functions, answer schema, tests | done ([reports/M2.md](../reports/M2.md)) |
 | M3 | Evaluation harness, baselines B1 and B2, reference model | done ([reports/M3.md](../reports/M3.md)) |
 | M4 | Data layer, dedup, five pools, freeze | done, frozen, tag `m4-freeze` ([reports/M4.md](../reports/M4.md)) |
-| M5 | Teacher traces | done: pilot ([reports/M5_pilot.md](../reports/M5_pilot.md)), full arm B run ([reports/M5_full.md](../reports/M5_full.md)), trace set frozen ([reports/M5_freeze.md](../reports/M5_freeze.md)). The recovery test for broad labels is skipped until the prompt wording is decided |
+| M5 | Teacher traces | closed with an exception: the set for SFT is v2.4, frozen although it **failed** the 100-trace audit (D84, [reports/M5_v2.md](../reports/M5_v2.md)). Earlier: pilot ([reports/M5_pilot.md](../reports/M5_pilot.md)), arm B run ([reports/M5_full.md](../reports/M5_full.md)), v1 ([reports/M5_freeze.md](../reports/M5_freeze.md)) |
 | M6 | Model A (supervised fine-tuning) | **planned** |
 | M7 | Control arms B' and B'' (GRPO) | **planned** |
 | M8 | Model C (GRPO with the ontology reward) | **planned** |
@@ -371,6 +371,8 @@ State on 2026-12-23: the arm B run is done and the trace set is frozen (D72). Th
 Update on 2026-12-24 (D73): the prompt wording changed. The student and teacher prompts now ask for the ID the text supports. A more specific child ID needs a stated defining detail. The v1 set stays frozen. A v2 run (`scripts/m5_v2.py`, 8 samples per prompt) is done. Its candidate set is not frozen yet. It waits for the owner's read of 30 traces. The new keep rules are in `scripts/m5_rules.py`. The judge-model screen did not meet its use rule. It is not used.
 
 The owner read 30 v2 traces and found 6 clear failures. The gate allows 3. Round-2 filters and a new selection rule (`docs/m5_v2_selection_rule.md`) followed. The first version of the new selection failed the ATT&CK leaf coverage gate (74.8% against 80.8% for v1). D74 amends the rule: one filter becomes a selection preference. The amended selection passes the coverage gates. No set is frozen. The audit and a fresh read of 30 traces are next.
+
+Update on 2026-12-25 (D84): several rounds followed (D75 to D83). The set used for SFT is v2.4: 2,702 traces for 1,464 of 2,000 prompts. It failed the 100-trace audit on two criteria (answer follows 93, relations correct 86, limit 95 each) and is frozen as a documented exception. v1 and v2 are references only. No claim is made that the model's explanations are reliable.
 
 Fallback test (D70):
 - Model: V4 Pro 0813 (`deepinfra/fp8`) with arm B's exact prompt and settings.
