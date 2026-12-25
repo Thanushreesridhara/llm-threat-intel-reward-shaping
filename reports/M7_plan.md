@@ -38,6 +38,7 @@ Only the credit for a wrong but valid ID differs. An exact ID earns 1.0 and an i
 - **Start:** Model A, the seed-42 model of the SFT set chosen under D87. One Model A for all GRPO seeds.
 - **Prompts:** the GRPO pool without the 1,000 SFT-choice prompts and without the 13 prompts over 1,536 tokens. It is pruned once with Model A (8 samples per prompt, only prompts with 8 of 8 right are dropped), then frozen with a hash. **An answer counts as right only if it appears within the first 1,024 tokens, for all arms** (D90). Training stops an answer there. `scripts/open_pools.py` is the only way to these prompts and refuses to give them out without the SFT-choice list.
 - **Settings:** 500 steps, 8 prompts per step, 6 answers per prompt, learning rate 1e-5, at most 1,024 new tokens, Dr. GRPO loss, no reward scaling, sampling as in the evaluation. No sweep, and no tuning per arm.
+- **Open again: Model A and the sampling temperature of the training** (D95). Training at temperature 1.0 in all arms was tied to a test of the quote model, and the quote model failed it ([M6.md](M6.md), section 7). Until the owner decides, the line above stands as approved in D91. Every evaluation keeps its settings in any case (temperature 0.6), the same for all systems.
 - **beta 0.** No arm is pulled towards the untrained model. The test has three parts, and no run starts before it passes:
   1. every arm's trainer has beta 0 and no reference model;
   2. on a fixed batch the loss and the gradient stay the same when the reference log-probabilities are replaced by wrong ones, and they do change with beta 0.02, so the test is able to fail;
@@ -177,5 +178,7 @@ The old plan had 213 h for M7.
 **Settled by the owner (D91):** the plan; one Model A; the 13 long prompts left out; the 1,024-token limit at pruning; the limits of 3 points and 10% for R, the definition of "moved", and 95% valid format for the go.
 
 **My readings, to correct if wrong:** the limits for R hold for all ten seeds; a donor needs at least one wrong valid answer; a run with weights that are not finite counts as all wrong; a run's time is taken from the timing run.
+
+**Open now, for the owner:** which model is Model A, and at which temperature training draws its answers (D95). The rollouts for section 3 wait for both.
 
 **Open, before M10:** B2's three examples show the CTIBench answer format, not the format of the holdout prompts. Either B2 runs on the holdout with these examples, or it gets examples in the right format, written without looking at any test item.

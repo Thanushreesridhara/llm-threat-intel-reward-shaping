@@ -74,5 +74,24 @@
     "ci_high": -0.10721
    }
   }
+ },
+ "temperature_test": {
+  "rule": "reports/M6.md, section 7, commit aaf3cfb (D93)",
+  "sampling": {
+   "temperature": 1.0,
+   "top_p": 0.95,
+   "top_k": 20,
+   "min_p": 0.0
+  },
+  "answers_sha256": {
+   "quote_42_t1": "8433a9face3ceed396c7c699648cf26495edd16a9e5896e29eb9b13d91a383eb",
+   "v24_42_t1": "69064bb56a18c0fcf4862a97dc97e14390b831ab8e2b165865dbde18e75f14f9"
+  },
+  "mixed_quote_at_1_minus_v24_at_0.6": {
+   "delta": -0.05,
+   "ci_low": -0.081,
+   "ci_high": -0.01698
+  },
+  "passed": false
  }
 }

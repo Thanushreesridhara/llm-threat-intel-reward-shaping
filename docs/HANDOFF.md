@@ -1,15 +1,15 @@
 # Handoff for a new chat (2026-12-25, afternoon)
 
-Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last rows of `DECISIONS.md` (D84 to D92), `reports/M6.md`, `reports/M7_plan.md`, `reports/M7_code.md`.
+Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last rows of `DECISIONS.md` (D84 to D95), `reports/M6.md`, `reports/M7_plan.md`, `reports/M7_code.md`.
 
 ## Where the project stands
 - **M0 to M4: done.** M4 is frozen (tag `m4-freeze`, on the remote too). The backup of the ID lists is in the `backups` folder of the home directory, on the same disk as the repository.
 - **M5: closed with an exception (D84).** v2.4 **failed the 100-trace audit. Never write that it passed.**
-- **M6: six SFT models are trained and compared; Model A is not settled (D92).** The quote set is more accurate, so it wins under the rule of D87. But its models give far fewer prompts with both right and wrong answers, and for that case the rule says stop and ask.
-- **M7: the plan is approved (D91). Nothing has been trained.** The pruning rollouts (D88, D90) have not run, because they need a settled Model A. The GRPO code is written and tested on the CPU by another chat (`reports/M7_code.md`); its GPU checks have not run.
+- **M6: six SFT models are trained and compared; Model A is not settled (D92, D95).** The quote set is more accurate, so it wins under the rule of D87. But its models give far fewer prompts with both right and wrong answers, and for that case the rule says stop and ask. The quote model was then tested at temperature 1.0 and **failed the test (D95)**. The six training runs were checked for the float16 fault and are not affected (D94).
+- **M7: the plan is approved (D91). Nothing has been trained.** The pruning rollouts (D88, D90) have not run, because they need a settled Model A and sampling temperature. The GRPO code is written and tested on the CPU by another chat (`reports/M7_code.md`); its GPU checks have not run.
 
 ## Waiting for the owner
-1. **Which model becomes Model A**, and whether GRPO samples at a higher temperature (`reports/M6.md`, section 7).
+1. **Which model becomes Model A, and at which temperature GRPO samples** (`reports/M6.md`, section 7). SFT-choice has been used twice. A third use needs the owner's word again.
 2. The go for GRPO training, after M6 is accepted.
 3. Before M10: which examples B2 gets on the holdout (`reports/M7_plan.md`, section 10).
 
@@ -18,10 +18,12 @@ Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last 
 |---|---|
 | SFT sets | `outputs/m5_v2/sft_traces_v24.jsonl` (SHA-256 `56fb9a61…`), `outputs/m6/sft_quote_v24.jsonl` (`2b53301a…`); read-only, manifests in `data/manifests/` |
 | Models | `outputs/m6/sft/<v24 or quote>_<42, 1337 or 80085>/adapter`; hashes in `data/manifests/m6_sft_models.json` |
-| Their answers | `outputs/m6/eval/<set>_<seed>/sft-choice.jsonl`; Dev-Select in `quote_42_dev` and `b1_dev` |
+| Their answers | `outputs/m6/eval/<set>_<seed>/sft-choice.jsonl`; at temperature 1.0 in `quote_42_t1` and `v24_42_t1`; Dev-Select in `quote_42_dev` and `b1_dev` |
 | SFT-choice | `outputs/m6/sft_choice_ids.json`, read-only. Without it `scripts/open_pools.py` gives out no GRPO prompts |
 
-## Next work, once Model A is settled
+The gradients of the float16 check in `outputs/m6/precision` (7.8 GB) can be deleted. `scripts/m6_precision.py` makes them again in about 8 minutes.
+
+## Next work, once Model A and the temperature are settled
 `reports/M7_code.md`, section 1, lists every step, its command and the owner's words that the scripts look for in `DECISIONS.md`. Use one GPU job at a time, and check first that no other job is running.
 1. **Pruning rollouts** (15 to 40 minutes, resumable). The filter leaves out the 13 prompts that are too long:
    `scripts/run_eval.py --system adapter --adapter outputs/m6/sft/<chosen>/adapter --tasks grpo-train --samples 8 --chunk 500 --prompt-tokens-max 1536 --out outputs/m7/prune`
@@ -30,7 +32,7 @@ Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last 
    `scripts/m7_control_r.py outputs/m7/prune/grpo-train.jsonl --pool grpo --cut-tokens 1024` (picks the version of control R). `scripts/m7_pool.py` makes the same checks and later freezes the pool.
 3. Fill the open cells of the plan, report and stop. Freezing the pruned pool, the GPU checks and training need the owner's go.
 
-If the owner chooses a higher temperature, `scripts/run_eval.py` needs an option for it, and `scripts/m7_pool.py` accepts only 0.6 so far.
+**The sampling of GRPO training has one place: `GRPO_SAMPLING` in `scripts/open_pools.py`.** It says temperature 1.0 since the test of D93 and is not settled. For 1.0, add `--training-sampling` to the rollouts. For 0.6, change the value there and in its test (`tests/test_open_pool_eval.py`), and leave the option out. The M7 code chat is changing its scripts to read the value from there.
 
 ## Rules that are easy to break
 - Paid calls need approval for each run: provider, model, estimate. None is approved now.
