@@ -35,7 +35,7 @@ Only the credit for a wrong but valid ID differs. An exact ID earns 1.0 and an i
 
 ## 2. The same in every arm
 - **Start:** Model A, the seed-42 model of the SFT set chosen under D87. One Model A for all GRPO seeds.
-- **Prompts:** the GRPO pool without the 1,000 SFT-choice prompts, pruned once with Model A (8 samples per prompt, only prompts with 8 of 8 right are dropped), then frozen with a hash. **An answer counts as right if it earns the exact credit within its first 1,024 tokens**, because training stops an answer there. `scripts/open_pools.py` is the only way to these prompts and refuses to give them out without the SFT-choice list.
+- **Prompts:** the GRPO pool without the 1,000 SFT-choice prompts, pruned once with Model A (8 samples per prompt, only prompts with 8 of 8 right are dropped), then frozen with a hash. **An answer counts as right only if it appears within the first 1,024 tokens, for all arms** (approved, D90). Training stops an answer there. `scripts/open_pools.py` is the only way to these prompts and refuses to give them out without the SFT-choice list.
 - **Settings:** 500 steps, 8 prompts per step, 6 answers per prompt, learning rate 1e-5, at most 1,024 new tokens, Dr. GRPO loss, no reward scaling, sampling as in the evaluation. No sweep, and no tuning per arm.
 - **beta 0.** No arm is pulled towards the untrained model. The test has three parts, and no run starts before it passes:
   1. every arm's trainer has beta 0 and no reference model;
@@ -139,5 +139,4 @@ The old plan had 213 h. The sweep (14 h) is gone; R and two more seeds are new.
 1. **Approve this plan**, or change it.
 2. **One Model A for all seeds?** I read D87 that way. The other choice is one Model A per seed: two more SFT runs (about 30 minutes), and the result would then also cover the spread between SFT runs. Pruning and R's rates would still come from the seed-42 model.
 3. **Prompts over the 1,536-token limit.** 13 of the 6,000 are longer (the longest has 2,706 tokens). I propose to leave them out of the pruned pool rather than cut them.
-4. **Token limit for the pruning.** I count right answers within the first 1,024 tokens, as the reviewer suggests (section 2). The other choice is the whole answer, up to 4,096 tokens.
-5. The limits I had to choose: 3 points and 10% for R (section 3), the definition of "moved" (section 4), and 95% format validity for the go (section 4).
+4. The limits I had to choose: 3 points and 10% for R (section 3), the definition of "moved" (section 4), and 95% format validity for the go (section 4).
