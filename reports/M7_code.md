@@ -1,6 +1,6 @@
 # M7 code: what is tested, and what still needs the GPU
 
-Date: 2026-12-29, fifth version, after the second recheck (of `74bc1ba`). **The code for all of M7 is written and tested on the CPU: the GRPO runs, the check after seed 42, the go or no-go on Dev-Accept, and one script that runs everything in order. This report covers only the CPU tests.** The code follows the approved plan ([M7_plan.md](M7_plan.md), D91).
+Date: 2026-12-29, sixth version, after the first GPU checks (D106). **The code for all of M7 is written and tested on the CPU: the GRPO runs, the check after seed 42, the go or no-go on Dev-Accept, and one script that runs everything in order. This report covers only the CPU tests.** The code follows the approved plan ([M7_plan.md](M7_plan.md), D91).
 
 **The training cannot start yet.** Model A (v2.4, seed 42) and the training temperature (0.6 in all arms) are settled (D99), and the pool is frozen (D103): 4,308 prompts, R in the even version, no B''. The GPU checks ran on 2026-12-29 and **failed at the resume test** (D106, [M7_gpu_checks.md](M7_gpu_checks.md)). The runs also need their own go.
 
@@ -18,7 +18,10 @@ Changed after the second version (`56a72f9`):
 - C1 is left out of the 95% rule (D97), in `4ef85da`.
 - **The six findings of the review are fixed** (`5154a5f`).
 
-**Changed after the third version, on 2026-12-29:** the six points that the owner named after the reviewer's recheck are fixed (fourth version, `74bc1ba`). The reviewer then found gaps in two of these fixes and advised another clock. Those three points are fixed in this fifth version. Section 2 has both.
+**Changed after the third version, on 2026-12-29:**
+- Fourth version, `74bc1ba`: the six points that the owner named after the reviewer's recheck.
+- Fifth version, `b6ded4b`: gaps that the reviewer found in two of these fixes, and another clock.
+- **Sixth version: the resume test trains on saved answers (D107), and more ways of writing a decision number count.** Section 2 has all of them.
 
 ## 1. What has to happen, in order
 Each text in quotes needs a committed row of its own in `DECISIONS.md`, in exactly this form, with its own number and nothing added:
@@ -58,6 +61,23 @@ The go for the runs can wait until the timing run has shown how long they take. 
 `scripts/m7_all.py --status` shows every open question with the row that it needs, every stop and change that the owner has let pass, what is done, what is running or comes next, and the GPU hours left. It starts nothing.
 
 ## 2. What the reviews found, and what happens now
+### The resume test after the first GPU checks (D107, 2026-12-29)
+The tests came first: 24 test cases failed on the code of `b6ded4b`, one of them with an engine that, like the real one, does not repeat its answers.
+
+**The problem (D106):** the engine gives other answers although weights, prompts and seeds are equal. So two equal runs drifted 92% apart, and the weights said nothing about the resume.
+
+**What happens now, in the resume test only:**
+- The uninterrupted run saves its answers with tokens and log-probabilities, in `replay.jsonl`.
+- The repeated and the resumed run train on exactly these answers. What is left between two equal runs is the GPU's own rounding.
+- **The engine still answers every prompt itself.** Nothing is trained on those answers. They are compared with the trainer in every step, and the limit is the usual 0.05. A larger gap stops the run like any other. So does a missing value.
+- **All limits are unchanged.** Two conditions are new: every step has used the saved answers, and the engine's own answers stay within 0.05 of the trainer in every step after the resume.
+
+**A real run cannot do this.** The trainer refuses saved answers unless the folder is `repeat` or `resumed` of the GPU checks, the seed is that of the GPU checks, and the file is that of `straight` beside it. There is no option on the command line. If the log of any other run ever had replayed answers, M7 would stop and ask.
+
+**What the 0.05 cannot show:** at the learning rate of the runs, ten steps change the log-probabilities by less than this limit. The limit does find an engine without the adapter or with a very different one, but an engine that still had Model A's weights could pass. So the resumed run also reports how far its engine has moved from Model A to the resumed weights. This figure is for information and has no limit. The part "engine follows the training", with its higher learning rate, tests the same thing with a limit, but not after a resume.
+
+**Decision numbers:** "D110's", "Decisions 109 and 110", "#110", "Approval 110", "decision no. 110" and similar forms now name an approval, also in lists and ranges.
+
 ### The second recheck, of `74bc1ba` (fixed on 2026-12-29)
 The tests came first again: 53 test cases failed on the code of `74bc1ba`. The reviewer's text was given in the chat and is not in `M7_review.md`.
 
@@ -81,7 +101,7 @@ This time the tests came first. For each point at least one test failed on the c
 | 5 | After a change of the conditions there was no way to go on, not even with the owner's word. | The stop stays. One row lets M7 go on, with the old hash, the new hash and the reason. See "Changed conditions" below. |
 | 6 | `m7_pool.py` also took rollouts with the old seed 42. | It takes only 1000, the seed that D100 fixed. The seed goes into the manifest as well. |
 
-**Withdrawals** (as of the second recheck). An approval is suspended by any later row of the owner that names it, by number (also within "D103 to D106" or "D103, 104") or by exactly its words. What the row says about it does not matter. An approval in the fixed form is the only exception.
+**Withdrawals** (as of the second recheck). An approval is suspended by any later row of the owner that names it, by number (in any of the forms above, also in lists and ranges) or by exactly its words. What the row says about it does not matter. An approval in the fixed form is the only exception.
 
 - **What counts as a row of the owner:** "Owner" in the last cell, or "(owner" in the text, the two ways in which the log marks them. A line outside the table counts too.
 - **A row of Claude suspends nothing,** also if it reports that the owner withdrew something. Before, such a row counted. D102 shows why it cannot: it reports on the rollouts, names D101 and mentions the owner.
@@ -121,7 +141,7 @@ Every finding has tests that fail on the old code (`4ef85da`) and pass now. The 
 **What this means for other work during M7:** a change under `src/`, or in the M7 scripts, `run_eval.py`, `open_pools.py` or `m4_counts.py`, that is left uncommitted holds up the next step. Once it is committed it stops M7 until the owner's row for changed conditions is there, if it is part of the code hash. That now includes `run_eval.py`, `open_pools.py` and `m4_counts.py`.
 
 ## 4. Tested on the CPU
-**The full test suite passes: 653 tests, run in two halves at the same time, 216 of them in the M7 files.** The M7 tests use a tiny random model, made-up prompts and stand-ins for the vLLM engine and the GPU meter.
+**The full test suite passes: 685 tests, run in two halves at the same time, 248 of them in the M7 files.** The M7 tests use a tiny random model, made-up prompts and stand-ins for the vLLM engine and the GPU meter.
 
 | Requirement | What the tests show |
 |---|---|
@@ -130,12 +150,13 @@ Every finding has tests that fail on the old code (`4ef85da`) and pass now. The 
 | beta 0 | Part 1 holds for all six arms. Part 2: wrong reference values change nothing at beta 0 and clearly change loss and gradient at 0.02. Part 3: a run stops if a KL value or a reference pass appears. |
 | The loss is Dr. GRPO | Unsloth's loss matches the formula worked out by hand to within 0.001%, its gradient to within 1% (rounding of 16-bit numbers), at temperature 0.6 and at 1.0. |
 | One shared sampling setting | The engine gets exactly the shared values, at 0.6 and at 1.0. Rollouts made with other values are refused, and so is a change after the freeze. |
-| Exact resume | A run that crashes in step 5 and continues from step 4 ends with the same weights, log and answers as one that never stopped, bit for bit. A damaged checkpoint stops the run. |
+| Exact resume | A run that crashes in step 5 and continues from step 4 ends with the same weights, log and answers as one that never stopped, bit for bit. A damaged checkpoint stops the run. With an engine that does not repeat itself, the resume test passes through the saved answers. |
+| Saved answers | Refused for a real run, a training seed, another part of the GPU checks, a file from elsewhere and a folder behind a link, both by the script and by the trainer. Missing answers or other prompts stop the test. An engine that is 0.06 off after the resume is found. |
 | Prompts and their order | They come only from `scripts/open_pools.py`. The order depends on the seed and never on the arm. Changed or uncommitted prompt files, or prompts that read differently than at the freeze, are refused. |
 | Refusals | No start without a committed approval in the fixed form, with uncommitted code, with a busy GPU, before the GPU checks have passed, or out of the planned order. The same for every step that is started by hand. A finished run cannot be started again. |
 | Equal conditions | After a change of any single condition nothing starts, neither through `m7_all.py` nor by hand. Ten rows with a wrong or missing hash, or without a proper reason, do not help; the right one does. A run that crashed in step 3 goes on under approved new conditions and keeps the old ones on record. |
 | Stops | A stop in a GPU check and one in a run block every command. Rows for another step or another run do not help. A second stop at the same step needs a second row. The rows with the gap are kept. |
-| Withdrawals | 28 rows of the owner that name an approval suspend it, 8 other rows do not. 8 ways of writing STOP M7 stop everything, and 9 rows that only resemble RESUME M7 do not lift it. |
+| Withdrawals | 53 rows of the owner that name an approval suspend it, 10 other rows do not. 8 ways of writing STOP M7 stop everything, and 9 rows that only resemble RESUME M7 do not lift it. |
 | Stops against the logs | For both kinds, runs, GPU checks and kept folders: without the file, with an empty one, and with another step, run or kind in it, M7 asks for the row that the log calls for. |
 | Resume limit | 15 pairs of drift and gap around the limits. |
 | The engine has the present weights | A stand-in engine that keeps the first weights passes the old limit on the gap and fails the new check, with TRL's trainer and with Unsloth's. |
@@ -154,6 +175,7 @@ Every finding has tests that fail on the old code (`4ef85da`) and pass now. The 
 - **A stand-in was too simple.** The engine of the tests invented its log-probabilities. It now works them out from the weights that it was given. One expected value in the beta-0 test, the change of the loss at beta 0.02, went from above 0.1 to above 0.01 because of this (it is 0.03; the limit in the code itself is 0.0001).
 
 - **For the three fixes of the second recheck I put in 19 errors, and 18 were caught.** The 19th removed a check for STOP M7 that a second check repeats, so nothing changed.
+- **For the replay and the number formats I put in 20 errors, and 19 were caught.** The 20th concerned the figure for information after the resume. It has a test now.
 
 ## 5. Still needs the GPU
 Step 5 runs these checks on the real model first and prints PASS or FAIL for each. No training run can start before all have passed.
@@ -161,7 +183,7 @@ Step 5 runs these checks on the real model first and prints PASS or FAIL for eac
 | Check | Passes if |
 |---|---|
 | beta 0, all three parts | as in section 4, on the real model; part 3 covers every logged step. If one fails: stop and ask |
-| Exact resume (D16), 20 steps against 10 + stop + 10 | prompts, learning rates, loaded state and random state are equal; the first step after the resume gives the same answers (5 points of tolerance); at the end the weights differ by at most 3 times what two equal runs differ or 10% of the distance trained, whichever is more, and never by more than 50%. If two equal runs differ by more than 50%: stop and ask |
+| Exact resume (D16), 20 steps against 10 + stop + 10 | prompts, learning rates, loaded state and random state are equal; the first step after the resume gives the same answers (5 points of tolerance); the repeated and the resumed run train on the saved answers in every step; the engine's own answers after the resume are at most 0.05 from the trainer; at the end the weights differ by at most 3 times what two equal runs differ or 10% of the distance trained, whichever is more, and never by more than 50%. If two equal runs differ by more than 50%: stop and ask |
 | The engine really uses Model A | at least 90% valid format in step 1 |
 | Engine and trainer agree in every step | log-probabilities at most 0.05 apart on average (M1: 0.013 to 0.021). The same limit stops a training run or a GPU check, and nothing starts before the owner's row |
 | **The engine follows the training** (new) | after 10 steps with their own, higher learning rate (2e-4), the engine's log-probabilities of all 48 answers are clearly closer to the present adapter than to the starting one (95% bootstrap interval of the difference above 0) and at most 0.05 from the present one |
@@ -171,7 +193,7 @@ Step 5 runs these checks on the real model first and prints PASS or FAIL for eac
 
 **Why the new check has its own learning rate:** at 1e-5 the old and the new weights give log-probabilities that differ less than rounding does, so no test could tell them apart. The part takes a few more GPU minutes.
 
-The resume test cannot ask for identical weights: on this GPU two equal calls give slightly different gradients. In M6 two equal SFT runs ended 6.1% of the trained distance apart, resumed ones 6.0 to 6.9%, and one on other data 106%.
+The resume test cannot ask for identical weights, even with saved answers: on this GPU two equal calls give slightly different gradients. In M6 two equal SFT runs ended 6.1% of the trained distance apart, resumed ones 6.0 to 6.9%, and one on other data 106%.
 
 ## 6. Found while testing
 1. **A silent precision error is possible, and runs now check for it.** If Unsloth does not notice the bf16 setting, it computes the loss in float16. The logged loss looks the same, but the gradient of single answers was 6 to 57% off. With our settings it uses bf16. Every run checks this before its first update and stops otherwise. The SFT runs of M6 were not affected (D94).
@@ -179,6 +201,7 @@ The resume test cannot ask for identical weights: on this GPU two equal calls gi
 3. **The Dev-Select answers could be made without an approval,** although the script said that nothing starts without one. Fixed: they now need the go for the runs.
 4. **Nothing noticed if the training code changed between two runs.** Now no run starts, and none is resumed, with other code than the runs before it, unless the owner approves the change. My first version of this check was too narrow (section 2, finding 1).
 5. **A second trainer in the same process became very slow**, because TRL leaves settings for distributed training behind. They are now removed.
+6. **Two GPU checks that broke off within the same second got the same name for their kept folder, and the script crashed.** Nothing was lost. The fault is older than the sixth version. It showed as one failure in two full test runs of the same code. Now the next free number is used, with a test at a fixed clock that failed first.
 
 ## 7. Readings
 **Settled by the owner on 2026-12-25 (D97):**
@@ -209,7 +232,7 @@ The resume test cannot ask for identical weights: on this GPU two equal calls gi
 
 **As before:**
 - **Settings that the plan does not name** are those of the M1 test, the same in every arm: linear learning-rate schedule with 10% warm-up, weight decay 0.001, gradient clipping at 1.0, importance-sampling correction on.
-- **Every answer has its own random seed**, made from training seed, step and position. So the arms of one seed also share their random numbers. (Corrected on 2026-12-29: the engine repeats only about half of the texts even with equal weights and seeds, so they share only part of their chance.)
+- **Every answer has its own random seed**, made from training seed, step and position. So the arms of one seed also share their random numbers. (Corrected on 2026-12-29: the engine repeats only about half of the texts even with equal weights and seeds, so they share only part of the sampling.)
 - **Entropy** is estimated from the sampled tokens.
 - **Answer types** use the training parser during training and the evaluation parser on Dev-Select.
 - **The timing run** uses arm C and a seed that is not used for training. Steps 6 to 45 count.
@@ -218,10 +241,10 @@ The resume test cannot ask for identical weights: on this GPU two equal calls gi
 - **After any change** of code, settings, packages or prompts, the GPU checks have to run again.
 
 ## 8. Open
-- **The three fixes of the fifth version have not been rechecked by the reviewer.** The first six have; the gaps found there are these three.
+- **The fixes of the fifth and the sixth version have not been rechecked by the reviewer in this repository.** The number formats of the sixth come from the reviewer.
 - **Not noticed (reviewer):** committed changes to `src/ctirl/eval/stats.py`, `scripts/m7_accept.py` and the rule of the go or no-go, because they are outside the hash. They affect the evaluation, not the training. The owner did not ask for a change here.
 - **The go for the GRPO runs.** The owner gives it separately.
-- **The hash of `m7_pool.py` in the frozen manifest is that of `74bc1ba`,** the version that froze the pool. The fifth version changed only how approvals are read, not which prompts are kept.
+- **The hash of `m7_pool.py` in the frozen manifest is that of `74bc1ba`,** the version that froze the pool. Later versions changed only how approvals are read, not which prompts are kept.
 - **A separate script for the false relations per arm (D99)**, outside the hashed training code, needed before M10. No M7 script computes them yet. They are reported only after the last training run.
 
 ## 9. Files and SHA-256
@@ -238,9 +261,9 @@ Before that, the first one was `35dc621cd3c9faebc38dd8af2d08ed585e8915d5a64b9721
 
 | File | What it does | SHA-256 |
 |---|---|---|
-| `src/ctirl/train/grpo.py` | settings, arms, prompt order, log, trainer, tests of beta 0, resume and engine | `f4784cd67decd554b115b27a1c4eb5c7219375ab19113a58ab30a037f223af93` |
-| `scripts/m7_pool.py` | checks on the rollouts, freeze, rewards of each arm | `dc63757231fb70406ec59dd3c5d9c26c3c95d94fe12db692bb5baa7b86b80e74` |
-| `scripts/m7_grpo.py` | order and checks before every step, GPU checks, seed rule, runs, Dev-Select | `85ad5bc7c6d930e53d19f08f832008e13ab4e9d042e54abe36a02ffeeac02a04` |
+| `src/ctirl/train/grpo.py` | settings, arms, prompt order, log, trainer, tests of beta 0, resume and engine | `b060a7d2de3656a8f7b97a9eb91e70e945bb2365b53b2cc98ec7f55517934577` |
+| `scripts/m7_pool.py` | checks on the rollouts, freeze, rewards of each arm | `74e9161fb1fdd65681993d0a2741c847d39f07c8723d446062c266b5b18da32b` |
+| `scripts/m7_grpo.py` | order and checks before every step, GPU checks, seed rule, runs, Dev-Select | `ec4ea1a96791cc23695ca96fe6f3540f76b03f7db934cdb2f98fb1a119393bfb` |
 | `scripts/m7_moved.py` | moved or not moved | `705925d38f5f9459450f710a339659dddb252d606d6c58817dca9d38eb1554a4` |
 | `scripts/m7_accept.py` | go or no-go on Dev-Accept | `03ac337a66ea2db2ce444cd154f1536827fc7b32798cca7b51a38195f430020f` |
 | `scripts/m7_all.py` | everything in order | `7930be5b1bf760789027d7c939fc212d703a5acc772ec39fd014edeb9338b77d` |

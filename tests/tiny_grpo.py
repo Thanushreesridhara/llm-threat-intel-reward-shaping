@@ -116,9 +116,10 @@ class Engine:
     The log-probabilities are real: the engine scores its answers with the weights that it was given.
 
     Two faults: `stale` keeps the first weights for ever; `offset` is added to every log-probability.
+    `restless`: as on the GPU, the same request can get another answer the next time.
     """
 
-    made, stale, offset = [], False, 0.0
+    made, stale, offset, restless, asked = [], False, 0.0, False, 0
 
     def __init__(self, **kwargs):
         import torch
@@ -147,7 +148,8 @@ class Engine:
         params = sampling_params if isinstance(sampling_params, list) else [sampling_params] * len(prompts)
         self.calls.append([p.seed for p in params])
         self.sampling |= {(p.temperature, p.top_p, p.top_k, p.min_p) for p in params}
-        state = sum(self.weights.values())
+        Engine.asked += 1
+        state = sum(self.weights.values()) + (Engine.asked if Engine.restless else 0)
         return [self.scored(self.one(p["prompt_token_ids"], s, state), s) for p, s in zip(prompts, params, strict=True)]
 
     def scored(self, output, params):

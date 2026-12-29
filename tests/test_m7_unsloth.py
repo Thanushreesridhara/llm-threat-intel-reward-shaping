@@ -33,6 +33,9 @@ def test_the_trainer_works_on_unsloths_version(tmp_path):
     assert len(good["now"]) == len(stale["now"]) == 48 and good["not_scored"] == stale["not_scored"] == 0
     assert good["followed"] > 0.8 and good["gap_now"] < good["gap_start"]
     assert stale["followed"] < 0.2 and stale["gap_now"] > stale["gap_start"]
+    replay = found["replay"]
+    assert replay["distance"] == 0 and max(replay["own"]) < 1
+    assert len(replay["gaps"]) == 4 and max(replay["gaps"]) < 0.05
     assert "although beta is 0" in found["beta_on"] and found["saved_stops"] == [["beta", "KL", 1]]
     assert "float16, not in bf16" in found["float16"]
 
@@ -61,9 +64,9 @@ def main():
         model.load_lora = lambda *a, **k: engine.load(tiny.merged(model)) or "lora"  # Unsloth calls it for each request
         return model
 
-    def set_up(name, resume=False, stop_at=None, probe=False, arm="C", model=None, compare_at=None, **changes):
-        order = G.prompt_order(pool, 42, 4)
-        cfg = G.run_config(arm, 42, 4, order, {"sampling": sampling})
+    def set_up(name, resume=False, stop_at=None, probe=False, arm="C", model=None, compare_at=None, seed=42, **changes):
+        order = G.prompt_order(pool, seed, 4)
+        cfg = G.run_config(arm, seed, 4, order, {"sampling": sampling})
         checkpoint = G.open_run(Path(name), cfg, resume)
         rows = [{"prompt": pool[i]["prompt"], "prompt_id": i, "gold_id": pool[i]["gold"], "family": pool[i]["family"]}
                 for i in order]
@@ -103,6 +106,15 @@ def main():
              for r in G.read_jsonl(Path(n) / "metrics.jsonl")] for n in ("straight", "resumed")]
     last = "checkpoints/checkpoint-4"
 
+    tiny.Engine.restless = True  # the resume test of the GPU checks, with an engine that does not repeat itself
+    smoke, again = "smoke/h/", {"seed": G.SMOKE_SEED, "replay": Path("smoke/h/straight/replay.jsonl")}
+    set_up(smoke + "straight", seed=G.SMOKE_SEED, save_answers=True)[0].train()
+    set_up(smoke + "repeat", **again)[0].train()
+    replayed = [r["replayed"] for r in G.read_jsonl(Path(smoke + "repeat/metrics.jsonl"))]
+    tiny.Engine.restless = False
+    replay = {"distance": G.adapter_distance(*(Path(smoke) / n / last for n in ("straight", "repeat"))),
+              "gaps": [r["engine_gap"] for r in replayed], "own": [r["own_answers_equal"] for r in replayed]}
+
     model = new_model()  # as on the GPU: the trainers of all arms, then the probe, on one model and one engine
     part_1 = {arm: G.beta_problems(set_up(f"arm_{arm}", arm=arm, model=model)[0]) for arm in G.ARMS}
     probe, _ = set_up("probe", probe=True, model=model)
@@ -140,7 +152,7 @@ def main():
         "resumed_equals_straight": logs[0] == logs[1] and G.adapter_distance(Path("straight") / last,
                                                                              Path("resumed") / last) == 0,
         "loaded_exactly": resumed.loaded_exactly, "part_1": part_1, "probe": probe.found, "beta_on": failure(beta_on),
-        "engine": engine,
+        "engine": engine, "replay": replay,
         "saved_stops": [[s["run"], s["kind"], s["step"]] for s in G.read_jsonl(Path("beta/stops.jsonl"))],
         "float16": failure(float16)}))
 

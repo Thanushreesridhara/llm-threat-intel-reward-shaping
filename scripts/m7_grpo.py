@@ -22,6 +22,8 @@ Outputs hold answers and prompt IDs, so they stay under outputs/ (not committed)
 """
 
 import argparse
+import contextlib
+import itertools
 import json
 import os
 import re
@@ -64,7 +66,7 @@ STOP_AND_ASK, ASK = "STOP AND ASK: ", 3
 ALL_SEEDS = (42, 1337, 80085, 7, 2024, 11, 101, 555, 3407, 9001)
 MAIN = ("Bp", "C", "R")
 HOURS_FOR_TEN, MAX_USED_MIB = 5.0, 2500
-SMOKE_SEED = 990001  # not a training seed
+SMOKE_SEED = G.SMOKE_SEED
 LEGS = {  # leg: arm, steps of the schedule, last step, checkpoint every
     "straight": ("C", 20, 20, 10), "repeat": ("C", 20, 10, 10), "resumed": ("C", 20, 20, 10),
     "engine": ("C", 10, 10, 10), "base": ("C1", 3, 3, 3), "timing": ("C", 500, 45, 25),
@@ -245,6 +247,17 @@ def logged_faults() -> dict[tuple, list[str]]:
     return {key: list(rows.values()) for key, rows in found.items()}
 
 
+def replayed_elsewhere() -> list[str]:
+    """Runs and GPU checks outside the resume test with replayed answers in their log. The trainer refuses that, so there should be none."""
+    found = []
+    for path in sorted([*OUT.glob("runs/*/metrics*.jsonl"), *OUT.glob("smoke/*/*/metrics*.jsonl")]):
+        leg = re.sub(r"\.broken-\d+$", "", path.parent.name) if path.relative_to(OUT).parts[0] == "smoke" else ""
+        with contextlib.suppress(ValueError):  # a log that cannot be read is an open question already
+            if leg not in ("repeat", "resumed") and any(r.get("replayed") for r in G.read_jsonl(path)):
+                found.append(str(path.parent.relative_to(OUT)))
+    return list(dict.fromkeys(found))
+
+
 def saved_stops() -> list[dict]:
     """Every stop that a run or a GPU check has saved, also one of an earlier code, with the words that let M7 go on and the owner's
     decision, if there is one. If a run stops again at the same step, it needs a row of its own.
@@ -277,6 +290,8 @@ def open_questions(manifest: dict) -> list[str]:
         # the runs rest on these two as long as they go on. The frozen file keeps the old number, so a later row for the same words counts
         if number not in (None, "D87") and not P.standing(words, ROOT):  # D87: a clear winner, which needed no row
             found.append(P.taken_back(number, words, ROOT) or f"the row {number} no longer approves '{words}'. {needs(words)}")
+    if used := replayed_elsewhere():
+        found.append(f"these runs trained on replayed answers, which only the resume test may do: {', '.join(used)}")
     if other := [x for x in other_conditions(manifest) if not x["decision"]]:
         runs = "; ".join(f"{run} ({', '.join(x['what'])})" for x in other for run in x["runs"])
         rows = " and ".join(P.row_of_approval(GO_ON_CHANGED.format(x["old"], x["new"]) + "<reason>") for x in other)
@@ -381,19 +396,23 @@ def model_a(data: tuple) -> Path:
     return ROOT / data[2]["source"]["model_a"]
 
 
-def run(arm: str, seed: int, steps: int, out: Path, data: tuple, resume: bool = False, stop_at: int | None = None, compare_at: int | None = None, changed: bool = False, **overrides) -> dict:
-    vram = free_gpu()
+def run(arm: str, seed: int, steps: int, out: Path, data: tuple, resume: bool = False, stop_at: int | None = None, compare_at: int | None = None, changed: bool = False,
+        save_answers: bool = False, replay: Path | None = None, **overrides) -> dict:
     cfg, order = config(arm, seed, steps, data)
+    if replay:
+        G.refuse_replay(replay, out, cfg)
+    vram = free_gpu()
     checkpoint = G.open_run(out, cfg | {"overrides": overrides}, resume, changed)
     vram.start()
     model, tokenizer = G.load_model(model_a(data) if cfg["start"] == "model_a" else None, seed)
     import torch
 
-    trainer = build(cfg, order, data, model, tokenizer, out, checkpoint=checkpoint, stop_at=stop_at, compare_at=compare_at, **overrides)
+    trainer = build(cfg, order, data, model, tokenizer, out, checkpoint=checkpoint, stop_at=stop_at, compare_at=compare_at,
+                    save_answers=save_answers, replay=replay, **overrides)
     torch.cuda.reset_peak_memory_stats()
     began = G.raw_clock()
     trainer.train(resume_from_checkpoint=str(checkpoint) if checkpoint else None)
-    record = G.close_run(out, cfg, trainer, checkpoint, {
+    record = G.close_run(out, cfg, trainer, checkpoint, ({"replayed": G.sha(replay.read_bytes())} if replay else {}) | {
         "train_seconds": round(G.raw_clock() - began, 1), "gpu_start_mib": vram.start_mib, "gpu_peak_device_mib": vram.peak,
         "torch_peak_allocated_mib": torch.cuda.max_memory_allocated() // 1024**2, "torch_peak_reserved_mib": torch.cuda.max_memory_reserved() // 1024**2})
     print("RUN " + json.dumps(record), flush=True)
@@ -447,11 +466,12 @@ def smoke(a) -> int:
     if (out / "done").exists():
         print(f"SKIP {a.leg}: done already")
         return 0
-    if a.leg == "resumed" and not (folder / "straight/done").exists():
+    if a.leg in ("repeat", "resumed") and not (folder / "straight/done").exists():
         print("ABORT: the leg 'straight' comes first")
         return 1
     if out.exists():  # a leg that broke off starts again; its files are kept
-        out.rename(folder / f"{a.leg}.broken-{int(time.time())}")
+        names = (folder / f"{a.leg}.broken-{n}" for n in itertools.count(int(time.time())))
+        out.rename(next(p for p in names if not p.exists()))
     out.mkdir(parents=True)
     if a.leg == "beta0":
         beta0(out, data)
@@ -462,7 +482,8 @@ def smoke(a) -> int:
                 shutil.copy2(folder / "straight" / name, out / name)
             half = f"checkpoints/checkpoint-{LEGS['repeat'][2]}"
             shutil.copytree(folder / "straight" / half, out / half)
-        own = {"compare_at": last, "learning_rate": ENGINE_RATE} if a.leg == "engine" else {}
+        own = {"engine": {"compare_at": last, "learning_rate": ENGINE_RATE}, "straight": {"save_answers": True}, "repeat": {"replay": folder / "straight" / G.REPLAY},
+               "resumed": {"replay": folder / "straight" / G.REPLAY, "compare_at": last}}.get(a.leg, {})
         run(arm, SMOKE_SEED, steps, out, data, resume=a.leg == "resumed", stop_at=last, save_steps=save, **own)
     (out / "done").touch()
     print(f"DONE {a.leg}")
@@ -477,7 +498,9 @@ def judge(folder: Path, start: Path) -> dict:
     resume = G.resume_report(start, folder / "straight", folder / "repeat", folder / "resumed", LEGS["repeat"][2], last)
     logged = [r for rows in legs.values() for r in rows]
     trained = [r for n in ("straight", "timing") for r in legs[n]]
-    gaps, limit = [r["library"][G.LOGP_GAP] for r in logged], G.SETTINGS["max_logp_gap"]
+    gaps, limit = [g for r in logged for g in (r["library"][G.LOGP_GAP], *([r["replayed"]["engine_gap"]] if r.get("replayed") else []))], G.SETTINGS["max_logp_gap"]
+    saved, replayed = G.sha((folder / "straight" / G.REPLAY).read_bytes()), {n: e.get("replayed") for n, e in ends.items()}
+    after = read_json(folder / "resumed/engine.json")
     engine, answers = read_json(folder / "engine/engine.json"), G.SETTINGS["prompts_per_step"] * G.SETTINGS["group"]
     closer = paired_bootstrap(engine["start"], engine["now"]) if engine["now"] else {"ci_low": 0.0}
     loss_gaps = [abs(r["loss"] - r["loss_by_hand"]) / r["loss_size"] if r["loss_size"] else 1e6 * abs(r["loss"]) for r in logged]
@@ -494,10 +517,12 @@ def judge(folder: Path, start: Path) -> dict:
             len(engine["now"]) == answers and engine["gap_now"] <= limit and closer["ci_low"] > 0,
         f"the loss is the one worked out by hand, within {MAX_LOSS_GAP:.0%} of its size in every step": all(g <= MAX_LOSS_GAP for g in loss_gaps),
         "every leg reached its last step with finite weights": all(e["step"] == LEGS[n][2] and e["finite_weights"] for n, e in ends.items()),
+        "no other part used saved answers": replayed == {n: saved if n in ("repeat", "resumed") else None for n in LEGS}
+            and not any(r.get("replayed") for n in LEGS if n not in ("repeat", "resumed") for r in legs[n]),
         "no gold ID was missing": not any(r["missing_gold"] for r in logged),
     }
     seconds = G.mean_step_seconds(legs["timing"], WARM_UP)
-    return {"passed": all(checks.values()), "ask": resume["ask"], "checks": checks, "beta_0": beta, "resume": resume, "logp_gap": max(gaps),
+    return {"passed": all(checks.values()), "ask": resume["ask"], "checks": checks, "beta_0": beta, "resume": resume, "engine_after_resume": {k: after.get(k) for k in ("gap_now", "gap_start", "followed", "tokens")}, "logp_gap": max(gaps),
             "engine": engine | {"closer": closer}, "loss_gap": max(loss_gaps),
             "timing": {"arm": LEGS["timing"][0], "steps": len(legs["timing"]) - WARM_UP, "mean_step_seconds": seconds, "hours_500_steps": 500 * seconds / 3600,
                        "c1_step_seconds": [r["seconds"] for r in legs["base"]], "tokens_per_answer": sum(r["tokens"] for r in trained) / len(trained)},
@@ -523,7 +548,11 @@ def verdict(a) -> int:
         print(f"      {'ok  ' if ok else 'FAIL'}  resume: {name}")
     t = result["timing"]
     print(f"resume: weights {100 * result['resume']['weights_gap']:.1f}% of the distance trained apart, two equal runs {100 * result['resume']['weights_gap_of_equal_runs']:.1f}%, "
-          f"limit {100 * result['resume']['weights_limit']:.1f}%")
+          f"limit {100 * result['resume']['weights_limit']:.1f}%; both on the saved answers")
+    r, x = result["resume"], result["engine_after_resume"]
+    print(f"engine's own answers during the resume test: at most {max(r['engine_gap']['resumed'].values()):.4f} from the trainer after the resume; "
+          f"{100 * min(r['own_answers_equal']['equal runs'].values()):.0f} to {100 * max(r['own_answers_equal']['equal runs'].values()):.0f}% of them equal to the saved ones in the repeated run")
+    print(f"for information, last step of the resumed run: {x['gap_now']:.4f} from the present adapter, {x['gap_start']:.4f} from Model A; the engine has gone {100 * x['followed']:.0f}% of the way")
     e, pairs = result["engine"], result["loss_against_hand"]
     print(f"engine after {LEGS['engine'][2]} training steps: log-probabilities {e['gap_now']:.4f} from the present adapter and {e['gap_start']:.4f} from the starting one, on average over "
           f"{e['tokens']} tokens; it has gone {100 * e['followed']:.0f}% of the way; excess of the squared distance {e['closer'].get('delta', 0):.2g}, lower end {e['closer']['ci_low']:.2g}")

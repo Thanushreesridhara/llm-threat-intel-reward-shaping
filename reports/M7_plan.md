@@ -50,7 +50,7 @@ Only the credit for a wrong but valid ID differs. An exact ID earns 1.0 and an i
   | 5 hours or less | 42, 1337, 80085, 7, 2024, 11, 101, 555, 3407, 9001 |
   | more | 42, 1337, 80085, 7, 2024 |
 
-  For a given seed all arms see the same prompts in the same order.
+  For a given seed all arms see the same prompts in the same order. **They share only part of the sampling:** every answer has a fixed request seed, but the engine does not repeat its answers exactly (D106; section 9).
 - **Final model:** the checkpoint of step 500, or step 1,000 for C1. No early stopping and no choosing between checkpoints.
 
 ## 3. Checks on Model A's rollouts, before any training
@@ -93,7 +93,7 @@ The limits are checked for all ten seeds, because the number of seeds is decided
 - **What this means for C against R:** the even version has more signal than C, so if C still beats it, the amount of signal is not the reason. The clustered version has less, so there it could be part of the reason.
 
 ## 4. Order and stop rules
-1. M7 code and its tests: beta 0, R, pool exclusion, answer-type logging, exact resume (20 steps against 10 + stop + 10).
+1. M7 code and its tests: beta 0, R, pool exclusion, answer-type logging, exact resume (20 steps against 10 + stop + 10). In this test only, the repeated and the resumed run train on the saved answers of the uninterrupted run, because the engine does not repeat its own (D107). The limits did not change.
 2. A short timing run with real prompts (D13). It fixes the number of seeds and replaces the time estimates in section 8.
 3. Seed 42 for B', C and R. Then one check:
    - **Stop only if no arm has moved from Model A.** An arm has moved if its answers on Dev-Select differ from Model A's by more than a second sample of Model A does (95% paired bootstrap interval of the excess above 0).
@@ -184,6 +184,8 @@ The old plan had 213 h for M7.
 ## 9. Limits
 - **The holdout is not a clean Phase 2 test.** Phase 2A trains on it, and M10 will have used it. Phase 2 needs another test set, or a part of the holdout reserved before M10.
 - **Model A's false relations concern parent and child IDs, and arm C rewards parent and child IDs** (owner, D99). 14.75% of the outputs of the v2.4 models state a false relation. C could strengthen this habit, or profit from it, more than B' does. The reward reads only the final ID, so training does not correct what the reasoning says. This is why the rate is reported per arm. No claim that the model's explanations are reliable.
+- **A run cannot be repeated exactly** (measured on 2026-12-29, D106). With the same weights, prompts and request seeds, two runs shared only 21 to 27 of 48 answers word for word in the first step, before any update. After 10 steps their weights were 92% of the trained distance apart. So a seed does not fix a result: training again with the same seed gives another model, and a published run can be repeated only in the statistical sense.
+- **Arms with the same seed share prompts and their order, but only part of the sampling.** The comparison stays fair, because no arm is favoured. But pairing the arms by seed removes less chance than it would with an engine that repeats itself, so the spread between seeds contains this extra chance. The power figures of section 6 do not assume shared sampling; whether the assumed spread of 1.5 points holds is seen after two seeds.
 - One Model A: the interval covers GRPO seeds and items, not the spread between SFT runs.
 - R matches C on Model A's answers. The match can drift as the arms train; the logged answer types will show it.
 - Without a KL term a model may drift further from Model A. Format validity and answer length are watched, and Dev-Accept is the gate.

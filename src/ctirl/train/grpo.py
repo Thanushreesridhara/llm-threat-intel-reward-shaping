@@ -13,6 +13,7 @@ import shutil
 import time
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
 
 from ctirl.eval.answer_types import TYPES, answer_type
 from ctirl.rewards import ontology
@@ -65,6 +66,8 @@ CODE = ("src/ctirl/train/grpo.py", "src/ctirl/rewards/*.py", "src/ctirl/eval/ans
 LOGP_GAP = "sampling/sampling_logp_difference/mean"  # the library's name for it
 PLAN = ("arm", "id_term", "seed", "steps", "start", "brevity", "order_sha256", "inputs")  # of one run; never changes
 CONDITIONS = ("code", "versions", "settings", "inputs", "overrides")  # what two runs have to share to be compared
+SMOKE_SEED = 990001  # of the GPU checks; not a training seed
+REPLAY = "replay.jsonl"  # the answers of the leg 'straight', which the resume test trains on again
 TEST_BETA = 0.02  # the old value of the plan; only the test uses it
 
 
@@ -123,7 +126,10 @@ def save_stop(file: Path, out: Path, kind: str, step: int, why: str, row: dict |
 def stop_reasons(row: dict, vllm: bool = True, probe: bool = False) -> dict[str, str]:
     """Why a run has to stop after the step of this row of the log, by kind. Also read by scripts/m7_grpo.py."""
     found, limit = {}, SETTINGS["max_logp_gap"]
-    gap = (row.get("library") or {}).get(LOGP_GAP)
+    gaps = [(row.get("library") or {}).get(LOGP_GAP)]
+    if row.get("replayed"):  # the library compares with the saved answers, so the engine's own ones count as well
+        gaps.append(row["replayed"].get("engine_gap"))
+    gap = next((g for g in gaps if not (g is not None and g <= limit)), gaps[0])
     if not probe and (row.get("kl") or row.get("reference_passes")):
         found["KL"] = "a KL term or a reference pass appeared although beta is 0"
     if vllm and not (gap is not None and gap <= limit):
@@ -299,11 +305,12 @@ def request_seed(seed: int, step: int, index: int) -> int:
     return int.from_bytes(hashlib.sha256(f"{seed}|{step}|{index}".encode()).digest()[:4], "big") >> 1
 
 
-def seed_requests(llm, seed: int, step, keep) -> None:
+def seed_requests(llm, seed: int, step, keep, swap=None) -> None:
     """Every request of the vLLM engine gets its own seed, from the training seed, the step and its place in the step.
 
     Otherwise vLLM draws from one random state that no checkpoint holds, and a resumed run would sample other answers
     than a straight one. The arm plays no part. `step()` gives the current step; `keep` receives the engine's outputs.
+    `swap`, for the resume test only, gets what the engine answered and returns the saved answers to train on.
     """
     inner = getattr(llm, "_unseeded_generate", None) or llm.generate
     llm._unseeded_generate = inner
@@ -313,6 +320,7 @@ def seed_requests(llm, seed: int, step, keep) -> None:
         for index, p in enumerate(params):
             p.seed = request_seed(seed, step(), index)
         outputs = inner(prompts, sampling_params=params, **kwargs)
+        outputs = swap(outputs) if swap else outputs
         keep(outputs)
         return outputs
 
@@ -328,6 +336,47 @@ def engine_facts(outputs) -> list[dict]:
         facts.append({"prompt_token_ids": list(o.prompt_token_ids), "cut": a.finish_reason == "length",
                       "nll": nll if nll is not None and abs(nll) < float("inf") else None})
     return facts
+
+
+# --- saved answers, for the resume test only --------------------------------------------------------------------------
+# The engine does not repeat its answers, not even with equal weights, prompts and seeds (D106). So two equal runs drift
+# apart, and a comparison of weights says nothing about the resume. In the resume test the repeated and the resumed run
+# therefore train on the answers of the uninterrupted one. The engine still answers every prompt with its own weights,
+# and those answers are compared with the trainer (`engine_gap`), but nothing is trained on them.
+
+
+def refuse_replay(file: Path, out: Path, cfg: dict) -> None:
+    """Saved answers are for the legs 'repeat' and 'resumed' of the GPU checks, from 'straight' beside them, and never
+    for a training run."""
+    folder = out.resolve().parent
+    if not (out.resolve().name in ("repeat", "resumed") and folder.parent.name == "smoke" and cfg["seed"] == SMOKE_SEED
+            and file.resolve() == folder / "straight" / REPLAY):
+        raise SystemExit(f"ABORT: only the resume test of the GPU checks may train on saved answers, not {out}")
+
+
+def saved_answer(step: int, index: int, output) -> dict:
+    a = output.outputs[0]
+    return {"step": step, "index": index, "prompt": [int(t) for t in output.prompt_token_ids],
+            "tokens": [int(t) for t in a.token_ids], "logps": logps_of(a), "text": a.text, "finish": a.finish_reason,
+            "sum": None if a.cumulative_logprob is None else float(a.cumulative_logprob),
+            "mask": None if a.sampling_mask is None else [[int(t) for t in m] for m in a.sampling_mask.token_ids]}
+
+
+def logps_of(answer) -> list[float]:
+    return [float(at[t].logprob) for t, at in zip(answer.token_ids, answer.logprobs, strict=True)]
+
+
+def with_saved(output, row: dict):
+    """The engine's output with the saved answer in place of its own."""
+    output, a = copy.copy(output), copy.copy(output.outputs[0])
+    a.token_ids, a.text, a.finish_reason, a.cumulative_logprob = row["tokens"], row["text"], row["finish"], row["sum"]
+    a.logprobs = [{t: SimpleNamespace(logprob=p, rank=1, decoded_token=None)}
+                  for t, p in zip(row["tokens"], row["logps"], strict=True)]
+    if row["mask"] is not None:
+        a.sampling_mask = copy.copy(a.sampling_mask)
+        a.sampling_mask.token_ids = row["mask"]
+    output.outputs = [a]
+    return output
 
 
 # --- log (section 7 of the plan) --------------------------------------------------------------------------------------
@@ -473,47 +522,74 @@ def adapter_now(model) -> dict:
     return {n: p.detach().clone() for n, p in model.named_parameters() if p.requires_grad}
 
 
+def one_answer(prompt, answer, logps, mask=None) -> dict:
+    """What alone() needs: token IDs of prompt and answer, the engine's log-probability of each token of the answer, and
+    the tokens that it could have drawn there (None if the trainer does not use them)."""
+    import torch
+
+    if mask is not None:
+        wide = max(map(len, mask))
+        mask = torch.tensor([[*map(int, m), *[-1] * (wide - len(m))] for m in mask])[None]
+    return {"prompt": torch.as_tensor(prompt), "answer": torch.as_tensor(answer), "mask": mask,
+            "engine": torch.tensor([float("nan") if x is None else float(x) for x in logps], dtype=torch.float64)}
+
+
+def answers_of(batch: dict) -> list[dict]:
+    """The answers of a training batch, without the padding."""
+    out = []
+    for i, used in enumerate(batch["completion_mask"]):
+        n = int(used.sum())
+        out.append({"prompt": batch["prompt_ids"][i][batch["prompt_mask"][i].bool()],
+                    "answer": batch["completion_ids"][i][:n],
+                    "mask": batch["sampling_mask"][i : i + 1, :n] if "sampling_mask" in batch else None,
+                    "engine": batch["sampling_per_token_logps"][i][:n].double().cpu()})
+    return out
+
+
+def alone(trainer, one: dict):
+    """The trainer's log-probabilities of one answer, with the weights that it has now. No padding is involved."""
+    import torch
+
+    device = next(trainer.model.parameters()).device
+    ids = torch.cat([one["prompt"], one["answer"]])[None].to(device)
+    extra = {} if one["mask"] is None else {"sampling_mask": one["mask"].to(device)}
+    with torch.no_grad():
+        logps = trainer._get_per_token_logps_and_entropies(
+            trainer.model, ids, torch.ones_like(ids), len(one["answer"]), batch_size=1, **extra)[0]
+    return logps[0, -len(one["answer"]) :].double().cpu()
+
+
 def engine_report(trainer) -> dict:
     """Did the engine answer with the present adapter, or still with the one that the run started from?
 
-    For the answers of one training step, late in a run: the engine's log-probability of every token, and the trainer's
-    own, once with the adapter that it had at that step and once with the starting adapter. Each answer is scored alone,
-    so no padding is involved. `now` and `start` are mean squared differences from the engine, one value per answer; a
-    difference counts as 1 at most. `followed` is the share of the way from the starting to the present adapter that the
-    engine has gone: about 1 with the right weights, about 0 with the old ones.
+    For the answers that the engine gave in one training step, late in a run: its log-probability of every token, and
+    the trainer's own, once with the adapter that it had at that step and once with the starting one. `now` and `start`
+    are mean squared differences from the engine, one value per answer; a difference counts as 1 at most. `followed` is
+    the share of the way from the starting to the present adapter that the engine has gone: about 1 with the right
+    weights, about 0 with the old ones.
     """
     import torch
 
-    batch, states = trainer.compared, {"now": trainer.adapter_then, "start": trainer.adapter_at_start}
-    model, before = trainer.model, adapter_now(trainer.model)
-    live = {n: p for n, p in model.named_parameters() if p.requires_grad}
+    answers, states = trainer.compared, {"now": trainer.adapter_then, "start": trainer.adapter_at_start}
+    before = adapter_now(trainer.model)
+    live = {n: p for n, p in trainer.model.named_parameters() if p.requires_grad}
 
     def put(state):
         with torch.no_grad():
             for name, value in state.items():
                 live[name].copy_(value)
 
-    def score(i):
-        prompt = batch["prompt_ids"][i][batch["prompt_mask"][i].bool()]
-        answer = batch["completion_ids"][i][: int(batch["completion_mask"][i].sum())]
-        ids = torch.cat([prompt, answer])[None]
-        extra = {"sampling_mask": batch["sampling_mask"][i : i + 1, : len(answer)]} if "sampling_mask" in batch else {}
-        with torch.no_grad():
-            logps = trainer._get_per_token_logps_and_entropies(model, ids, torch.ones_like(ids), len(answer),
-                                                               batch_size=1, **extra)[0]
-        return logps[0, -len(answer):].double().cpu()
-
     scores = {}
     try:
         for name, state in states.items():
             put(state)
-            scores[name] = [score(i) for i in range(len(batch["completion_ids"]))]
+            scores[name] = [alone(trainer, one) for one in answers]
     finally:
         put(before)
     out = {"now": [], "start": [], "followed": 0.0, "gap_now": 0.0, "gap_start": 0.0, "tokens": 0, "not_scored": 0}
     moved = along = 0.0
-    for i, (now, start) in enumerate(zip(scores["now"], scores["start"], strict=True)):
-        engine = batch["sampling_per_token_logps"][i][: len(now)].double().cpu()
+    for one, now, start in zip(answers, scores["now"], scores["start"], strict=True):
+        engine = one["engine"]
         good = engine.isfinite() & now.isfinite() & start.isfinite()
         out["not_scored"] += int((~good).sum())
         if not good.any():
@@ -540,15 +616,21 @@ class ProbeDone(Exception):
 
 def make_trainer(model, tokenizer, rows: list[dict], rewards: list, graphs: dict, out: Path, cfg: dict,
                  checkpoint: Path | None = None, stop_at: int | None = None, probe: bool = False,
-                 compare_at: int | None = None, stops: Path | None = None, **overrides):
+                 compare_at: int | None = None, stops: Path | None = None, save_answers: bool = False,
+                 replay: Path | None = None, **overrides):
     """`rows`: the prompts of the whole run in order, each with prompt, prompt_id, gold_id and family.
 
     `compare_at`: keep the answers and the adapter of this step for engine_report().
 
     `stops`: the file of save_stop(), stops.jsonl in the folder of the run by default.
 
+    `save_answers` writes every answer with its tokens and log-probabilities to REPLAY. `replay` is such a file: the run
+    trains on it and not on what the engine answers. Only the resume test can use it, see refuse_replay().
+
     `overrides` changes trainer arguments; only the tests and the smoke runs use it.
     """
+    if replay:
+        refuse_replay(replay, out, cfg)
     import torch
     from datasets import Dataset
     from transformers import PrinterCallback, TrainerCallback
@@ -569,7 +651,7 @@ def make_trainer(model, tokenizer, rows: list[dict], rewards: list, graphs: dict
 
     class DrGRPO(GRPOTrainer):
         reference_passes, now, engine, loaded_exactly, diverged = 0, {}, None, None, False
-        compared, adapter_then, adapter_at_start = None, None, None
+        compared, adapter_then, adapter_at_start, own = None, None, None, None
 
         def _get_per_token_logps_and_entropies(self, model, *a, **k):
             self.reference_passes += scores_reference(self, model)
@@ -577,9 +659,18 @@ def make_trainer(model, tokenizer, rows: list[dict], rewards: list, graphs: dict
 
         def _generate_and_score_completions(self, inputs):
             batch = super()._generate_and_score_completions(inputs)
+            answers = None
+            if replay:  # what the engine itself answered, scored with the trainer's present weights
+                outputs, self.own = self.own, None
+                answers = [one_answer(o.prompt_token_ids, o.outputs[0].token_ids, logps_of(o.outputs[0]),
+                                      o.outputs[0].sampling_mask.token_ids if "sampling_mask" in batch else None)
+                           for o in outputs]
+                gaps = [float((alone(self, one) - one["engine"]).abs().mean()) for one in answers]
+                self.now["replayed"] |= {"engine_gap": sum(gaps) / len(gaps)}
             if compare_at == self.state.global_step + 1:
                 self.adapter_then = adapter_now(self.model)
-                self.compared = {k: v.detach().clone() for k, v in batch.items() if torch.is_tensor(v)}
+                self.compared = answers or answers_of({k: v.detach().clone() for k, v in batch.items()
+                                                       if torch.is_tensor(v)})
             return batch
 
         def _calculate_rewards(self, inputs, prompts, completions, completion_ids_list):
@@ -601,6 +692,10 @@ def make_trainer(model, tokenizer, rows: list[dict], rewards: list, graphs: dict
             size = sum(abs(r["advantage"]) * r["tokens"] for r in done) / len(done) / limit  # without the signs
             self.now = {"prompts": planned[::group], **step_summary(done, group), "loss_by_hand": by_hand,
                         "loss_size": size}
+            if replay:  # `own_answers_equal`: how far the engine repeats itself, for information
+                equal = [list(o.outputs[0].token_ids) == r["tokens"]
+                         for o, r in zip(self.own, saved[step], strict=True)]
+                self.now["replayed"] = {"own_answers_equal": sum(equal) / len(equal)}
             with (out / "answers.jsonl").open("a") as f:
                 f.writelines(json.dumps(r) + "\n" for r in done)
             return paid
@@ -713,10 +808,27 @@ def make_trainer(model, tokenizer, rows: list[dict], rewards: list, graphs: dict
         if llm is None:
             raise RuntimeError("the vLLM engine of the trainer was not found, so its requests cannot be seeded")
 
+        def now() -> int:
+            return trainer.state.global_step + 1
+
         def keep(outputs):
             trainer.engine = engine_facts(outputs)
+            if save_answers:
+                with (out / REPLAY).open("a") as f:
+                    f.writelines(json.dumps(saved_answer(now(), n, o)) + "\n" for n, o in enumerate(outputs))
 
-        seed_requests(llm, cfg["seed"], lambda: trainer.state.global_step + 1, keep)
+        def swap(outputs):
+            answers = saved.get(now(), [])
+            same = [(n, [int(t) for t in o.prompt_token_ids]) for n, o in enumerate(outputs)]
+            if [(r["index"], r["prompt"]) for r in answers] != same:
+                raise RuntimeError(f"step {now()}: the saved answers are not for these prompts, or some are missing")
+            trainer.own = outputs
+            return [with_saved(o, r) for o, r in zip(outputs, answers, strict=True)]
+
+        saved: dict = {}
+        for r in read_jsonl(replay) if replay else []:
+            saved.setdefault(r["step"], []).append(r)
+        seed_requests(llm, cfg["seed"], now, keep, swap if replay else None)
     if compare_at:
         trainer.adapter_at_start = adapter_now(trainer.model)
     return trainer
@@ -778,13 +890,18 @@ def adapter_distance(a: Path, b: Path) -> float:
 
 
 MAX_DRIFT, MIN_LIMIT = 0.5, 0.1  # shares of the distance trained
+SAVED_USED = "trained on the saved answers in every step"
+LIVE_GAP = ("the engine's own answers after the resume: log-probabilities at most "
+            f"{SETTINGS['max_logp_gap']} from the trainer's in every step")
 
 
 def resume_report(start: Path, straight: Path, repeat: Path, resumed: Path, at: int, last: int) -> dict:
     """The exact-resume test (D16). `straight` ran to step `last`; `resumed` continued its checkpoint of step `at`.
 
     `start` is the adapter that the runs began with. `repeat` is a second fresh run of the first `at` steps: it shows
-    how far two equal runs drift apart, because gradients on this GPU are not repeatable to the last bit.
+    how far two equal runs drift apart, because gradients on this GPU are not repeatable to the last bit. Both train on
+    the saved answers of `straight` (D107), because the engine does not repeat its own. The engine's own answers after
+    the resume have to stay as close to the trainer as in every other step.
     Exact: prompts, learning rates, everything loaded from the checkpoint, random state and scheduler at the end.
     First step after the resume: the same answers (5 points of tolerance) and, if all are the same, the same loss.
     Weights at the end: the gap, as a share of the distance trained since the checkpoint, is at most 3 times that of
@@ -815,6 +932,10 @@ def resume_report(start: Path, straight: Path, repeat: Path, resumed: Path, at: 
         "same prompts": all(metrics[straight][s]["prompts"] == metrics[resumed][s]["prompts"] for s in after),
         "same learning rate": all(metrics[straight][s]["lr"] == metrics[resumed][s]["lr"] for s in after),
         "loaded state equals the checkpoint": read_jsonl(resumed / "runs.jsonl")[-1].get("loaded_exactly") is True,
+        SAVED_USED: all(equal_answers(p, s) == 1 and metrics[p][s].get("replayed")
+                        for p, steps in ((repeat, before), (resumed, after)) for s in steps),
+        LIVE_GAP: all(((metrics[resumed][s].get("replayed") or {}).get("engine_gap", 1)) <= SETTINGS["max_logp_gap"]
+                      for s in after),
         "same random state at the end": not differences(end[0], end[1], "rng"),
         "same scheduler at the end": not differences(end[2], end[3], "scheduler"),
         "same answers in the first step after the resume": first >= equal_answers(repeat, 1) - 0.05,
@@ -825,6 +946,11 @@ def resume_report(start: Path, straight: Path, repeat: Path, resumed: Path, at: 
     }
     return {"passed": all(checks.values()), "ask": not noise <= MAX_DRIFT, "checks": checks,
             "weights_gap": gap, "weights_gap_of_equal_runs": noise, "weights_limit": limit,
+            "engine_gap": {name: {s: (metrics[p][s].get("replayed") or {}).get("engine_gap") for s in steps}
+                           for name, p, steps in (("equal runs", repeat, before), ("resumed", resumed, after))},
+            "own_answers_equal": {name: {s: (metrics[p][s].get("replayed") or {}).get("own_answers_equal")
+                                         for s in steps}
+                                  for name, p, steps in (("equal runs", repeat, before), ("resumed", resumed, after))},
             "equal_answers": {"resumed": {s: equal_answers(resumed, s) for s in after},
                               "equal runs": {s: equal_answers(repeat, s) for s in before}},
             "loss_gap": {"resumed": {s: loss_gap(resumed, s) for s in after},

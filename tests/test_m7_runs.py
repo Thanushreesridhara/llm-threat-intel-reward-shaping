@@ -2,6 +2,7 @@
 # ruff: noqa: E501
 
 import json
+import time
 from types import SimpleNamespace
 
 import pytest
@@ -21,6 +22,102 @@ def world(tmp_path_factory):
 
 def call(*argv) -> int:
     return X.main([str(a) for a in argv])
+
+
+RESUME = ("straight", "repeat", "resumed")
+SAVED = "trained on the saved answers in every step"
+LIVE = "the engine's own answers after the resume: log-probabilities at most 0.05 from the trainer's in every step"
+
+
+def test_the_resume_test_replays_the_saved_answers_if_the_engine_does_not_repeat_itself(tmp_path, monkeypatch):
+    """D106: with equal weights, prompts and seeds the engine gives other answers, so two equal runs drift apart."""
+    monkeypatch.setattr(tiny.Engine, "restless", True)
+    with tiny_world.world(tmp_path) as root:
+        assert call("smoke", "repeat", "--go", "D1") == call("smoke", "resumed", "--go", "D1") == 1  # 'straight' comes first
+        for leg in RESUME:
+            assert call("smoke", leg, "--go", "D1") == 0
+        folder = X.smoke_folder(P.load_manifest(root))
+        found = G.resume_report(X.model_a(X.load()), *(folder / n for n in RESUME), 2, 4)
+        assert found["passed"] and found["weights_gap"] == found["weights_gap_of_equal_runs"] == 0
+        rows = {n: G.read_jsonl(folder / n / "metrics.jsonl") for n in RESUME}
+        assert [["replayed" in r for r in rows[n]] for n in RESUME] == [[False] * 4, [True] * 2, [False, False, True, True]]
+        for r in (*rows["repeat"], *rows["resumed"][2:]):
+            assert 0 <= r["replayed"]["engine_gap"] < 1e-4 and r["replayed"]["own_answers_equal"] < 1  # its own answers are others, and it still has the trainer's weights
+        after = json.loads((folder / "resumed/engine.json").read_text())
+        assert after["tokens"] > 48 and after["followed"] > 0.9  # against Model A, on the engine's own answers
+
+
+def test_an_engine_that_is_off_after_the_resume_is_seen_although_the_answers_are_replayed(tmp_path, capsys, monkeypatch):
+    with tiny_world.world(tmp_path) as root:
+        for leg in RESUME[:2]:
+            assert call("smoke", leg, "--go", "D1") == 0
+        folder = X.smoke_folder(P.load_manifest(root))
+        monkeypatch.setattr(tiny.Engine, "offset", 0.04)
+        assert call("smoke", "resumed", "--go", "D1") == 0
+        assert json.loads((folder / "resumed/engine.json").read_text())["gap_now"] == pytest.approx(0.04, abs=0.001)  # of its own answers, not of the saved ones
+        (folder / "resumed/done").unlink()
+        monkeypatch.setattr(tiny.Engine, "offset", 0.06)
+        capsys.readouterr()
+        assert call("smoke", "resumed", "--go", "D1") == 3
+        assert plan.wanted(capsys.readouterr().out) == ["go on with M7 after the log-probability stop in GPU check resumed at step 3"]
+        assert G.read_jsonl(folder / "resumed/metrics.jsonl")[-1]["library"][G.LOGP_GAP] < 0.05  # against the saved answers alone nothing would show
+        (X.OUT / "stops.jsonl").unlink()
+        assert X.stop_and_ask(P.load_manifest(root))  # the log says it too
+
+
+def test_only_the_resume_test_can_replay_answers(tmp_path, monkeypatch):
+    with tiny_world.world(tmp_path) as root:
+        assert call("smoke", "straight", "--go", "D1") == 0
+        folder, data = X.smoke_folder(P.load_manifest(root)), X.load()
+        saved = folder / "straight/replay.jsonl"
+        assert saved.exists()
+        copied = X.OUT / "runs/straight/replay.jsonl"
+        copied.parent.mkdir(parents=True)
+        copied.write_bytes(saved.read_bytes())
+        monkeypatch.setattr(G, "load_model", lambda *a: pytest.fail("the model was loaded"))
+        for seed, out, file in ((42, X.OUT / "runs/C_42", saved), (X.SMOKE_SEED, X.OUT / "runs/C_42", saved), (X.SMOKE_SEED, X.OUT / "runs/repeat", copied), (42, folder / "repeat", saved),
+                                (X.SMOKE_SEED, folder / "timing", saved), (X.SMOKE_SEED, folder / "engine", saved), (X.SMOKE_SEED, folder / "repeat", copied),
+                                (X.SMOKE_SEED, folder / "../../runs/repeat", copied)):
+            with pytest.raises(SystemExit, match="only the resume test"):
+                X.run("C", seed, 4, out, data, replay=file)
+            cfg, order = X.config("C", seed, 4, data)
+            with pytest.raises(SystemExit, match="only the resume test"):  # the trainer refuses it too
+                X.build(cfg, order, data, None, tiny.tokenizer(), out, replay=file)
+        with pytest.raises(SystemExit):  # there is no option for it
+            X.main(["train", "--arm", "C", "--seed", "42", "--go", "D2", "--replay", str(saved)])
+        (folder / "link").mkdir()
+        (X.OUT / "smoke/h").mkdir()
+        (X.OUT / "smoke/h/repeat").symlink_to(X.OUT / "runs")
+        with pytest.raises(SystemExit, match="only the resume test"):
+            X.run("C", X.SMOKE_SEED, 4, X.OUT / "smoke/h/repeat", data, replay=saved)
+
+
+def test_a_run_with_replayed_answers_in_its_log_stops_m7(tmp_path):
+    with tiny_world.world(tmp_path) as root:
+        manifest = P.load_manifest(root)
+        row = {"step": 7, "kl": None, "reference_passes": 0, "library": {G.LOGP_GAP: 0.01}, "replayed": {"engine_gap": 0.01}}
+        tiny_world.write(X.OUT, "smoke/0123456789ab/repeat/metrics.jsonl", json.dumps(row) + "\n")
+        assert X.stop_and_ask(manifest) is None
+        for path in ("runs/C_42", "smoke/0123456789ab/timing"):
+            tiny_world.write(X.OUT, f"{path}/metrics.jsonl", json.dumps(row) + "\n")
+            assert "replayed answers" in X.stop_and_ask(manifest) and path.rsplit("/", 1)[-1] in X.stop_and_ask(manifest)
+            (X.OUT / path / "metrics.jsonl").unlink()
+
+
+def test_a_replay_needs_the_same_prompts_and_every_answer(tmp_path, monkeypatch):
+    # legs that break off within one second are all kept, each under its own name
+    monkeypatch.setattr(X, "time", SimpleNamespace(**vars(time) | {"time": lambda: 1767030000.5}))
+    with tiny_world.world(tmp_path) as root:
+        assert call("smoke", "straight", "--go", "D1") == 0
+        file = X.smoke_folder(P.load_manifest(root)) / "straight/replay.jsonl"
+        rows, body = G.read_jsonl(file), file.read_text()
+        for changed in (rows[:5] + rows[6:], [r | {"prompt": [*r["prompt"], 9]} if n == 5 else r for n, r in enumerate(rows)]):
+            file.write_text("".join(json.dumps(r) + "\n" for r in changed))
+            with pytest.raises(RuntimeError, match="saved answers"):
+                call("smoke", "repeat", "--go", "D1")
+        file.write_text(body)
+        assert call("smoke", "repeat", "--go", "D1") == 0
+        assert sorted(p.name for p in file.parent.parent.glob("repeat.broken-*")) == [f"repeat.broken-{1767030000 + n}" for n in (0, 1)]
 
 
 def test_0_a_busy_gpu_is_refused(monkeypatch):
@@ -67,8 +164,8 @@ def test_an_engine_that_keeps_the_old_weights_or_is_far_off_does_not_pass(tmp_pa
             assert call("smoke", leg, "--go", "D1") == 0
         assert call("verdict") == 1
         failed = [x for x in capsys.readouterr().out.splitlines() if x.startswith("FAIL")]
-        # the resume test sees it here too, but only because this engine changes its answers with any change of the weights
-        assert [x.split(":")[0] for x in failed] == ["FAIL  exact resume", "FAIL  the engine follows the training"]
+        # the resume test cannot see it: it trains on saved answers, and a few steps change the log-probabilities by less than the limit
+        assert [x.split(":")[0] for x in failed] == ["FAIL  the engine follows the training"]
         monkeypatch.setattr(tiny.Engine, "stale", False)
         monkeypatch.setattr(tiny.Engine, "offset", 0.06)
         base = X.smoke_folder(P.load_manifest(root)) / "base"
@@ -337,7 +434,14 @@ def test_2_the_gpu_checks_pass_and_can_fail(world, capsys, monkeypatch):
     assert failed("resumed/metrics.jsonl", rows(3, {"lr": 0.1})) == {resume, "same learning rate"}
     assert failed("resumed/metrics.jsonl", rows(3, {"loss": 0.1})) == {resume, "same loss in that step", hand}
     assert failed("resumed/answers.jsonl", rows(3, {"completion": "other"}, first=3)) == {
-        resume, "same answers in the first step after the resume"}
+        resume, "same answers in the first step after the resume", SAVED}
+    assert failed("resumed/answers.jsonl", rows(4, {"completion": "other"}, first=1)) == {resume, SAVED}
+    assert failed("repeat/answers.jsonl", rows(2, {"completion": "other"}, first=1)) == {resume, SAVED}
+    gap = "the engine's log-probabilities are at most 0.05 from the trainer's, on average in every step"
+    assert failed("resumed/metrics.jsonl", rows(4, {"replayed": {"engine_gap": 0.051}})) == {resume, LIVE.split(":")[0], gap}
+    assert failed("repeat/metrics.jsonl", rows(2, {"replayed": {"engine_gap": 0.051}})) == {gap}
+    assert failed("resumed/metrics.jsonl", rows(4, {"replayed": None})) == {resume, LIVE.split(":")[0], SAVED}
+    assert failed("timing/metrics.jsonl", rows(4, {"replayed": {"engine_gap": 0.01}})) == {"no other part used saved answers"}
     ends = "resumed/checkpoints/checkpoint-{}"
     half, full = (folder / ends.format(n) / "adapter_model.safetensors" for n in (2, 4))
     assert failed(ends.format(4) + "/adapter_model.safetensors", lambda _: half.read_bytes()) == {

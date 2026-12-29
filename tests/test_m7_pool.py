@@ -110,6 +110,9 @@ SUSPENDED = {  # what an owner's row after D5 can say. Nobody has to find the ri
     **{x: f"| D6 | {x} | Owner |" for x in (
         "D5 is withdrawn, no runs", "WITHDRAWN: D5", "Ignore D5", "D5 is rejected", "Halt D5", "D5 is postponed", "D5 was a mistake", "Not D5", "I changed my mind about D5",
         "D5: hold off", "Please read D5 again", "Decision 5 is out", "D4 and 5 are out", "D3, D4, 5 and 7: no", "D3/5 are off", "D4 to D6 are off", "D3–D6 are off", "d05 is off",
+        "D5's reasons have changed", "D5\u2019s reasons have changed", "Decisions 4 and 5 are off", "#5 is off", "Approval 5 is off", "decision no. 5 is off", "Decision No 5", "decision number 5",
+        "decision #5", "Approvals 4, 5 and 6", "approvals #4/#5", "No. 5 is off", "Nos. 4 and 5", "Rows 3\u20136", "decisions 3 to 6", "Decision: 5", "D-5", "D.5", "(D5)", "D5-D6", "D 5",
+        "approval nr. 5", "the D5 approval", "D4 & D5", "D4 or D5",
         "The pool was frozen as approved in D5", "REJECTED: APPROVED: something in D5", f"I take back: {GO}", f"NOT APPROVED: {GO}")},
     "in small letters": "| D6 | d5 is off | owner |",
     "with Claude": "| D6 | D5 is off | Owner / Claude |",
@@ -123,6 +126,8 @@ STANDS = {
     "another approval, by its words": f"| D6 | WITHDRAWN: {OTHER} | Owner |",
     "longer words that begin with these": f"| D6 | NOT APPROVED: {GO}-2 | Owner |",
     "a longer number": "| D6 | D55 is withdrawn | Owner |",
+    "longer numbers in other forms": "| D6 | Decisions 50 and 51, #55, approval 15 and decision no. 5000 are off | Owner |",
+    "a number that is none of a decision": "| D6 | 5 seeds, 0.5 points, step 5, version 5 and 5% stay | Owner |",
     "a report of Claude": "| D6 | **Checked with D5.** The clustered version is not allowed; the owner has the numbers | Claude, on the rules of D90 |",
     "a decision of the owner on something else": "| D6 | The limit of 95% does not hold for C1 | Owner |",
     "another approval that names it": approval("D6", "go on with M7 with changed conditions 0123456789ab to ba9876543210, because the code of D5 was withdrawn"),

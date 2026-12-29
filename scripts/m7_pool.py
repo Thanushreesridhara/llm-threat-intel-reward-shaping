@@ -84,13 +84,21 @@ def plain(text: str) -> str:
     return " ".join(re.sub(r"[*`~'\"\u2019]", "", text).lower().split())
 
 
+WORD = r"(?:decision|approval|row|number|no|nr)s?"
+NAMED = re.compile(rf"(?:(?<![a-z0-9])(?:{WORD}[ .:]*(?:(?:number|no|nr)s?[ .:]*)?#?|d[ .:-]?)|#) ?0*(\d{{1,6}})s?(?![a-z0-9])")
+NEXT = re.compile(rf"(?:( ?(?:-|\u2013|\u2014) ?| (?:to|through|until) )|(?: ?[,/&+]| and\b| or\b)+ ?)(?:{WORD}[ .:]*|d[ .:-]?)?#?0*(\d{{1,6}})s?(?![a-z0-9])")
+
+
 def numbers(text: str) -> set[int]:
-    """The decisions that a text names: D5, "decision 5", and every number of "D4 to D6" and "D4, 5 and 6"."""
-    named = {int(n) for n in re.findall(r"\b(?:d|decision|row|number)[ -]?0*(\d{1,6})\b", text)}
-    for more in re.findall(r"\bd ?\d{1,6}((?:(?: ?[,/&+]| and| or)+ ?d? ?\d{1,6}\b)+)", text):
-        named |= {int(n) for n in re.findall(r"\d+", more)}
-    for a, b in re.findall(r"\bd ?0*(\d{1,6}) ?(?:-|\u2013|\u2014|to|through|until) ?d? ?0*(\d{1,6})\b", text):
-        named |= set(range(int(a), min(int(b), int(a) + 10000) + 1))
+    """The decisions that a text in the form of plain() names: D5, "D5's", "decision no. 5", "approval 5", "#5", and every number of a list
+    or a range that begins like this: "decisions 4 and 5", "D4, 5 and 6", "D4 to D6"."""
+    named = set()
+    for m in NAMED.finditer(text):
+        last, end = int(m[1]), m.end()
+        named.add(last)
+        while m := NEXT.match(text, end):
+            named |= set(range(last, min(int(m[2]), last + 10000) + 1)) if m[1] else {int(m[2])}
+            last, end = int(m[2]), m.end()
     return named
 
 
