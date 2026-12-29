@@ -2,7 +2,7 @@
 
 Date: 2026-12-29, sixth version, after the first GPU checks (D106). **The code for all of M7 is written and tested on the CPU: the GRPO runs, the check after seed 42, the go or no-go on Dev-Accept, and one script that runs everything in order. This report covers only the CPU tests.** The code follows the approved plan ([M7_plan.md](M7_plan.md), D91).
 
-**The training cannot start yet.** Model A (v2.4, seed 42) and the training temperature (0.6 in all arms) are settled (D99), and the pool is frozen (D103): 4,308 prompts, R in the even version, no B''. The GPU checks ran on 2026-12-29 and **failed at the resume test** (D106, [M7_gpu_checks.md](M7_gpu_checks.md)). The runs also need their own go.
+**The training cannot start yet.** Model A (v2.4, seed 42) and the training temperature (0.6 in all arms) are settled (D99), and the pool is frozen (D103): 4,308 prompts, R in the even version, no B''. The GPU checks failed at the resume test in a first run (D106) and **passed after the change of that test** (D109, [M7_gpu_checks.md](M7_gpu_checks.md)). What is missing is the go for the runs and the number of seeds.
 
 **Changed conditions and stops that the owner has let pass: none so far.** Every report on M7 has to have this line and list each of them. `scripts/m7_all.py --status` prints them.
 
