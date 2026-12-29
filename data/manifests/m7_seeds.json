@@ -1,0 +1,18 @@
+{
+ "rule": "10 seeds if 500 steps take 5 hours or less, else the first 5 (D91)",
+ "mean_step_seconds": 16.776293952225025,
+ "timed_steps": 40,
+ "hours_500_steps": 2.33004082669792,
+ "seeds": [
+  42,
+  1337,
+  80085,
+  7,
+  2024,
+  11,
+  101,
+  555,
+  3407,
+  9001
+ ]
+}
