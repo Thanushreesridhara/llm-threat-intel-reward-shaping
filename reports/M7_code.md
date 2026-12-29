@@ -1,8 +1,8 @@
 # M7 code: what is tested, and what still needs the GPU
 
-Date: 2026-12-29, fifth version, after the second recheck (of `74bc1ba`). **The code for all of M7 is written and tested on the CPU: the GRPO runs, the check after seed 42, the go or no-go on Dev-Accept, and one script that runs everything in order. The GPU was not used, nothing was trained, and no arm has run on a real prompt.** The code follows the approved plan ([M7_plan.md](M7_plan.md), D91).
+Date: 2026-12-29, fifth version, after the second recheck (of `74bc1ba`). **The code for all of M7 is written and tested on the CPU: the GRPO runs, the check after seed 42, the go or no-go on Dev-Accept, and one script that runs everything in order. This report covers only the CPU tests.** The code follows the approved plan ([M7_plan.md](M7_plan.md), D91).
 
-**The training cannot start yet.** Model A (v2.4, seed 42) and the training temperature (0.6 in all arms) are settled (D99), and the pool is frozen (D103): 4,308 prompts, R in the even version, no B''. The GPU checks come next. The runs need their own go.
+**The training cannot start yet.** Model A (v2.4, seed 42) and the training temperature (0.6 in all arms) are settled (D99), and the pool is frozen (D103): 4,308 prompts, R in the even version, no B''. The GPU checks ran on 2026-12-29 and **failed at the resume test** (D106, [M7_gpu_checks.md](M7_gpu_checks.md)). The runs also need their own go.
 
 **Changed conditions and stops that the owner has let pass: none so far.** Every report on M7 has to have this line and list each of them. `scripts/m7_all.py --status` prints them.
 
@@ -209,7 +209,7 @@ The resume test cannot ask for identical weights: on this GPU two equal calls gi
 
 **As before:**
 - **Settings that the plan does not name** are those of the M1 test, the same in every arm: linear learning-rate schedule with 10% warm-up, weight decay 0.001, gradient clipping at 1.0, importance-sampling correction on.
-- **Every answer has its own random seed**, made from training seed, step and position. So the arms of one seed also share their random numbers.
+- **Every answer has its own random seed**, made from training seed, step and position. So the arms of one seed also share their random numbers. (Corrected on 2026-12-29: the engine repeats only about half of the texts even with equal weights and seeds, so they share only part of their chance.)
 - **Entropy** is estimated from the sampled tokens.
 - **Answer types** use the training parser during training and the evaluation parser on Dev-Select.
 - **The timing run** uses arm C and a seed that is not used for training. Steps 6 to 45 count.

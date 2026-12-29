@@ -6,7 +6,7 @@ Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last 
 - **M0 to M4: done.** M4 is frozen (tag `m4-freeze`, on the remote too). The backup of the ID lists is in the `backups` folder of the home directory, on the same disk as the repository.
 - **M5: closed with an exception (D84).** v2.4 **failed the 100-trace audit. Never write that it passed.**
 - **M6: Model A is the v2.4 model with seed 42 (owner, D99).** GRPO training samples at temperature 0.6 in all arms. The quote set is more accurate but gives fewer prompts with both right and wrong answers, and the quote model **failed the test at temperature 1.0 (D95)**; no exception was made. The costs of v2.4 are in D99. Its false relations concern parent and child IDs, which arm C rewards, so **false relations are reported per arm.**
-- **M7: the plan is approved (D91, D99). Nothing has been trained.** The GRPO code is tested on the CPU (`reports/M7_code.md`); its GPU checks come next. **The pool is frozen (D103):** 4,308 prompts, R even, no B''.
+- **M7: the plan is approved (D91, D99). Nothing has been trained.** The GRPO code is tested on the CPU (`reports/M7_code.md`); **its GPU checks failed at the resume test on 2026-12-29 (D106, `reports/M7_gpu_checks.md`), so no run may start.** **The pool is frozen (D103):** 4,308 prompts, R even, no B''.
 
 ## Pruning rollouts (D99, D100)
 - **Done: all 12 of 12 blocks are saved** (5,987 prompts x 8 answers, finished at 19:22 on 2026-12-25). `outputs/m7/prune/grpo-train.jsonl`, SHA-256 `b5fdd2a5…`, only on this disk.
@@ -35,7 +35,7 @@ The gradients of the float16 check in `outputs/m6/precision` (7.8 GB) can be del
 1. Done: the pruning rollouts and the checks of section 3 (D102).
 2. Done: the reviewer's recheck of the M7 code (`reports/M7_review.md`, last section).
 3. Done on 2026-12-29, tests first: the six points that the owner named after it (`reports/M7_code.md`, section 2). A stop for the log-probability gap or a KL error is saved and blocks everything until the owner's row for that run and step is there. Changed conditions need a row with both hashes and the reason, and **every M7 report has to list each such change** (none so far). The recheck of these fixes found gaps in two; they and the clock of the step times are fixed too (section 2, second recheck).
-4. Done: the pool is frozen. Next: the GPU checks and the timing run, then the owner's go for seed 42.
+4. Done: the pool is frozen. The GPU checks ran and failed at the resume test only (D106). Next: the owner decides how the resume is tested. Do not run the checks again unchanged.
 5. Before M10: a separate script for the false relations per arm (D99), outside the hashed training code.
 6. `reports/M7_code.md`, section 1, lists every later step, its command and the owner's row that the scripts look for in `DECISIONS.md`. Use one GPU job at a time.
 
