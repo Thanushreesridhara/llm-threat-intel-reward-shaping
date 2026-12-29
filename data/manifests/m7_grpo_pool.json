@@ -1,0 +1,106 @@
+{
+ "decision": "D103",
+ "date": "2026-12-29",
+ "source": {
+  "model_a": "outputs/m6/sft/v24_42/adapter",
+  "model_a_decision": "D101",
+  "adapter_sha256": "ba211efbadcc357b43c8f612112fc37ef2d3697095514a23b7bac3fadb0e5c6b",
+  "rollouts_sha256": "b5fdd2a5c71f610ebbd6656e7724d6fa9051e516e8f40afb70acf755a5afd1b8",
+  "samples": 8,
+  "sampling": {
+   "temperature": 0.6,
+   "top_p": 0.95,
+   "top_k": 20,
+   "min_p": 0.0
+  },
+  "sampling_seed": 1000,
+  "texts_sha256": "d38b309a17397485420303841a29bac2d508fc5a482541e370cacc23a41d7956",
+  "prompts": 6000,
+  "too_long": 13
+ },
+ "rule_sha256": {
+  "scripts/m7_pool.py": "39835fbe3ed5ad95ab5fdb68719f21d2a958213b2b2e32b35d8c781d7e438d9e",
+  "scripts/m7_control_r.py": "faf184976f74da6e13b7d439b3eede4a48059548b392f623d4ca351bcdd949b6",
+  "scripts/m7_advantages.py": "c1e9261513db7232283da1b86413040969a2c2771035c345fb60ed796c9b5e11"
+ },
+ "right_within_tokens": 1024,
+ "prompts": {
+  "grpo_train": 6000,
+  "over_1536_tokens": 13,
+  "always_right": 1679,
+  "kept": 4308,
+  "attack": 2467,
+  "cwe": 1841
+ },
+ "ids_sha256": "9b06a0d7f59246db7e10bebbc542bb747e176426e59ca6484f94349cac229b65",
+ "files_sha256": {
+  "outputs/m7/grpo_pool.json": "0a50e0074c1cfde6e133855d6d1d6aa412c7ff11e45479144617c8209ab00d68",
+  "outputs/m7/control_r.json": "8a3e6d38f04e0ea8cc8ed841f3b676125eea707c7b5e9833a2f3469ac10002bc"
+ },
+ "control_r": {
+  "version": "even",
+  "rates": {
+   "attack": [
+    [
+     0.5,
+     0.106819372707538
+    ],
+    [
+     0.4,
+     0.027921251590687927
+    ],
+    [
+     0.15,
+     0.17920503031664048
+    ],
+    [
+     0.05,
+     0.31993412680589867
+    ]
+   ],
+   "cwe": [
+    [
+     0.5,
+     0.13136456211812628
+    ],
+    [
+     0.4,
+     0.17274578781707092
+    ],
+    [
+     0.15,
+     0.07989261247917052
+    ],
+    [
+     0.05,
+     0.03665987780040733
+    ]
+   ]
+  },
+  "donors": {
+   "attack": 2360,
+   "cwe": 1836
+  },
+  "limits": {
+   "even": {
+    "seeds": 10,
+    "worst_density_points": 1.4030876205455067,
+    "worst_size_share": 0.031670859849045496,
+    "allowed": true,
+    "zero_variance_gap": 0.09897400185701027
+   },
+   "clustered": {
+    "seeds": 10,
+    "worst_density_points": 4.27548528620505,
+    "worst_size_share": 0.15771298899906272,
+    "allowed": false,
+    "zero_variance_gap": 0.08297005571030636
+   }
+  }
+ },
+ "shallow": {
+  "correlation_with_c": 0.993636,
+  "limit": 0.95,
+  "runs": false
+ }
+}
