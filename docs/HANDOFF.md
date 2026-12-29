@@ -1,4 +1,4 @@
-# Handoff for a new chat (2026-12-25, evening)
+# Handoff for a new chat (2026-12-29, evening)
 
 Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last rows of `DECISIONS.md` (D84 to D102), `reports/M6.md`, `reports/M7_plan.md`, `reports/M7_code.md`.
 
@@ -13,8 +13,8 @@ Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last 
 - **Nothing is left to resume.** If the file were lost, this command makes the rollouts again, and after a stop it goes on from the saved blocks. If the file is there, it does nothing:
   `nohup setsid bash scripts/m7_prune.sh >> logs/m7_prune.log 2>&1 &`
 - **The checks of the plan, section 3, are done and pass (D102):** 4,308 prompts kept, R in the even version, B'' does not run (0.994). To see them again, CPU, writes nothing: `.venv/bin/python scripts/m7_pool.py outputs/m7/prune --model-a D101`
-- **Next step:** the reviewer's recheck of the M7 code, `scripts/m7_pool.py` included (see "Next work").
-- **The pool is not to be fixed yet.** That waits for the reviewer's check of `scripts/m7_pool.py` and the owner's go.
+- **Next step:** the owner's decision on fixing the pool (see "Next work").
+- **The pool is not to be fixed yet.** That waits for the owner's go. The reviewer's recheck is done and its findings on `scripts/m7_pool.py` are fixed.
 
 ## Waiting for the owner
 1. The short approval rows in the fixed form that the M7 scripts accept (`reports/M7_code.md`, section 1). Only the owner gives them. The one for Model A is there (D101) and approves nothing else. SFT-choice has been used twice. A third use needs the owner's word again.
@@ -34,8 +34,8 @@ The gradients of the float16 check in `outputs/m6/precision` (7.8 GB) can be del
 
 ## Next work
 1. Done: the pruning rollouts and the checks of section 3 (D102).
-2. **The reviewer rechecks the M7 code** (`5154a5f`: the six findings of the review of `56a72f9`), `scripts/m7_pool.py` included. No M7 code changes before that.
-3. **Then fix everything together:** what the recheck finds, and the change that the owner has asked for: a stop for the log-probability gap needs its own approval row before the run goes on. Today the same command simply goes on from the last checkpoint. Tests that fail on the old code come first.
+2. Done: the reviewer's recheck of the M7 code (`reports/M7_review.md`, last section).
+3. Done on 2026-12-29, tests first: the six points that the owner named after it (`reports/M7_code.md`, section 2). A stop for the log-probability gap or a KL error is saved and blocks everything until the owner's row for that run and step is there. Changed conditions need a row with both hashes and the reason, and **every M7 report has to list each such change** (none so far). The fixes themselves have not been rechecked.
 4. The owner decides on fixing the pool.
 5. Before M10: a separate script for the false relations per arm (D99), outside the hashed training code.
 6. `reports/M7_code.md`, section 1, lists every later step, its command and the owner's row that the scripts look for in `DECISIONS.md`. Use one GPU job at a time.
@@ -49,7 +49,7 @@ The gradients of the float16 check in `outputs/m6/precision` (7.8 GB) can be del
 - `docs/m6_choice_rule.md`, `docs/m6_relation_rule.md` and their scripts are hashed. `scripts/m6_choice.py decide` stops if they differ from the committed version.
 - v6 and the 200 prompts of the D82 pilot are spent. `excluded()` in `scripts/m5_v3.py` covers all reads up to D81, v6 included; the pilot prompts (`outputs/m5_v3/pilot_prompts.json`) must be added.
 - Several chats share this checkout. Commit your own files by path, never with `git add -A`.
-- **While M7 runs, no other chat may edit `src/` or the M7 scripts** (owner, D97). An uncommitted change there, or in `scripts/run_eval.py`, `scripts/open_pools.py`, `docs/m7_*` or `uv.lock`, holds up the next step. A committed change to the training code stops M7 until the owner decides. `scripts/m7_all.py --status` shows whether M7 is running.
+- **While M7 runs, no other chat may edit `src/` or the M7 scripts** (owner, D97). An uncommitted change there, or in `scripts/run_eval.py`, `scripts/open_pools.py`, `docs/m7_*` or `uv.lock`, holds up the next step. A committed change to the training code stops M7 until the owner's row for changed conditions is there. `scripts/m7_all.py --status` shows whether M7 is running, what is open and what the owner has let pass.
 - Never commit `outputs/`, `logs/`, trace text, item text or ID lists. Never print keys. Never modify `docs/PLAN.md`.
 - Benchmarks and sealed pools are for M10 only.
 - DevOps, AI infrastructure and release work has a separate owner (D51, D52).

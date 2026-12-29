@@ -14,17 +14,22 @@ owner's approval for GO_SMOKE or GO_TRAIN (standing() in scripts/m7_pool.py has 
 (scripts/m7_pool.py), or while something else uses the GPU. A run also needs the GPU checks passed for the same code, settings and prompts,
 the committed number of seeds, and every step that order() puts first. All this holds in the same way for a step that is started by hand.
 Exit code 0: done. 3: stop and ask the owner. 1: refused or failed.
+A stop for the log-probability gap or for a KL error is kept in outputs/m7/stops.jsonl. Nothing here starts again, the GPU checks included,
+before a row of the owner names its run and its step; the same holds for weights that are not finite and for runs under other conditions
+(code, packages, settings, inputs). open_questions() has them all, and every report lists what the owner has let pass (let_pass()).
 Outputs hold answers and prompt IDs, so they stay under outputs/ (not committed). No command prints an accuracy.
 """
 
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
 import threading
 import time
+from collections import Counter
 from collections.abc import Callable
 from dataclasses import dataclass
 from pathlib import Path
@@ -47,10 +52,13 @@ import m7_pool as P  # noqa: E402, N812
 
 ROOT = HERE.parent
 OUT = ROOT / "outputs/m7"
-SEEDS = "data/manifests/m7_seeds.json"
+SEEDS, STOPS = "data/manifests/m7_seeds.json", "stops.jsonl"
 GO_SMOKE = "go for the M7 smoke test and timing run"
 GO_TRAIN = "go for the M7 GRPO runs"
 GO_ON = "go on with M7 after weights that are not finite in {}"  # the name of a run, for example C_42
+GO_ON_STOP = "go on with M7 after the {} stop in {} at step {}"  # kind, run or GPU check, step; from the second time on also ", time 2"
+GO_ON_CHANGED = "go on with M7 with changed conditions {} to {}, because "  # old and new hash; then the reason, in plain words
+NO_REASON = re.compile(r"[<>?]|\b(?:if|unless|until|provided|pending|tbd|todo|not (?:yet|approved))\b", re.IGNORECASE)  # sets a condition, asks or is a placeholder
 STOP_AND_ASK, ASK = "STOP AND ASK: ", 3
 ALL_SEEDS = (42, 1337, 80085, 7, 2024, 11, 101, 555, 3407, 9001)
 MAIN = ("Bp", "C", "R")
@@ -108,6 +116,8 @@ def not_committed() -> str | None:
 
 
 def why_not_start(go: str | None, words: str) -> str | None:
+    if reason := P.taken_back(go, words, ROOT):
+        return STOP_AND_ASK + reason
     if not P.approved(go, words, ROOT):
         return f"needs --go with a committed owner decision in exactly this form: {P.row_of_approval(words)}"
     if reason := not_committed():
@@ -135,9 +145,24 @@ def inputs(manifest: dict) -> dict:
             "sampling": P.open_pools.GRPO_SAMPLING}
 
 
+def flat(cfg: dict) -> dict:
+    """The conditions in config.json of a run, or in one entry of its `earlier`, one name for each thing that can differ."""
+    parts = {k: cfg.get(k) for k in ("code", "versions", "settings")} | (cfg.get("inputs") or {}) | {"overrides": cfg.get("overrides") or {}}
+    return json.loads(json.dumps(parts))
+
+
+def present(manifest: dict) -> dict:
+    return flat({"code": G.code_hash(ROOT), "versions": G.versions(), "settings": G.SETTINGS, "inputs": inputs(manifest)})
+
+
+def digest(conditions: dict) -> str:
+    """The short hash by which an owner's row names them."""
+    return G.sha(conditions)[:12]
+
+
 def smoke_folder(manifest: dict) -> Path:
     """One folder per state of code, settings, packages and prompts: after any change the GPU checks start again."""
-    return OUT / "smoke" / G.sha([G.code_hash(ROOT), G.SETTINGS, G.versions(), inputs(manifest)])[:12]
+    return OUT / "smoke" / digest(present(manifest))
 
 
 def read_json(path: Path) -> dict:
@@ -169,37 +194,100 @@ CONDITIONS = {"code": "training code", "versions": "packages", "settings": "sett
               "control_r": "credit file of R", "model_a": "Model A", "sampling": "sampling", "overrides": "settings"}
 
 
-def other_conditions(manifest: dict) -> dict[str, list[str]]:
-    """{run: what differs} for the runs that were made under other conditions than the present ones, from what each run saved."""
-    def flat(cfg: dict) -> dict:
-        return {k: cfg.get(k) for k in ("code", "versions", "settings")} | cfg.get("inputs", {}) | {"overrides": cfg.get("overrides") or {}}
+def needs(words: str) -> str:
+    return f"M7 goes on only after a committed row in exactly this form: {P.row_of_approval(words)}"
 
-    now = json.loads(json.dumps(flat({"code": G.code_hash(ROOT), "versions": G.versions(), "settings": G.SETTINGS, "inputs": inputs(manifest)})))
-    found = {}
+
+def approved_change(old: str, new: str) -> tuple[str, str] | None:
+    """The number and the reason of the row that lets M7 go on from the conditions `old` to `new`. A reason needs a few plain words. One
+    that sets a condition, asks something or still has a placeholder is no approval."""
+    start = GO_ON_CHANGED.format(old, new)
+    for a in P.decisions(ROOT):
+        reason = a.words.removeprefix(start)
+        if a.words.startswith(start) and not a.taken_back and len(re.findall(r"[^\W\d_]{2,}", reason)) >= 3 and not NO_REASON.search(reason):
+            return a.number, reason
+    return None
+
+
+def other_conditions(manifest: dict) -> list[dict]:
+    """The runs that were made under other conditions than the present ones, from what each run saved: one entry for each old hash, with
+    what differs and the owner's decision on it, if there is one. A run that went on after an approved change counts with all its parts."""
+    now, found = present(manifest), {}
+    new = digest(now)
     for path in sorted(OUT.glob("runs/*/config.json")):
-        then = flat(read_json(path))
-        if wrong := [CONDITIONS.get(k, k) for k in dict.fromkeys([*now, *then]) if k not in now or k not in then or now[k] != then[k]]:
-            found[path.parent.name] = list(dict.fromkeys(wrong))
+        cfg = read_json(path)
+        for part in (*cfg.get("earlier", []), cfg):
+            then = flat(part)
+            if wrong := [CONDITIONS.get(k, k) for k in dict.fromkeys([*now, *then]) if k not in now or k not in then or now[k] != then[k]]:
+                one = found.setdefault(digest(then), {"old": digest(then), "new": new, "what": list(dict.fromkeys(wrong)), "runs": []})
+                one["runs"].append(path.parent.name + (f" until step {part['until_step']}" if part is not cfg else ""))
+    for old, one in found.items():
+        one["decision"], one["reason"] = approved_change(old, new) or (None, None)
+    return list(found.values())
+
+
+def broken_weights() -> list[dict]:
+    """Runs whose weights are not finite numbers, with the owner's decision to go on, if there is one."""
+    return [{"run": p.parent.name, "decision": min(P.standing(GO_ON.format(p.parent.name), ROOT), default=None)}
+            for p in sorted(OUT.glob("runs/*/runs.jsonl")) if any(r.get("finite_weights") is False for r in G.read_jsonl(p))]
+
+
+def saved_stops() -> list[dict]:
+    """Every stop that a run or a GPU check has saved, also one of an earlier code, with the words that let M7 go on and the owner's
+    decision, if there is one. If a run stops again at the same step, it needs a row of its own."""
+    file, seen, found = OUT / STOPS, Counter(), []
+    for line in file.read_text().splitlines() if file.exists() else []:
+        stop = json.loads(line)
+        top, *rest = Path(stop["run"]).parts  # runs/C_42 or smoke/HASH/LEG
+        name = rest[0] if top == "runs" else f"GPU check {rest[1]}"
+        seen[key := (stop["kind"], name, stop["step"])] += 1
+        words = GO_ON_STOP.format(*key) + (f", time {seen[key]}" if seen[key] > 1 else "")
+        found.append({"run": name, "step": stop["step"], "kind": stop["kind"], "why": stop["why"], "words": words, "decision": min(P.standing(words, ROOT), default=None)})
     return found
 
 
-def broken_weights() -> list[str]:
-    """Runs whose weights are not finite numbers and for which the owner has not said that M7 goes on."""
-    return [p.parent.name for p in sorted(OUT.glob("runs/*/runs.jsonl"))
-            if any(r.get("finite_weights") is False for r in G.read_jsonl(p)) and not P.standing(GO_ON.format(p.parent.name), ROOT)]
+def open_questions(manifest: dict) -> list[str]:
+    """Everything for which nothing in M7 goes on before the owner has decided."""
+    found, source = [], manifest["source"]
+    try:
+        found += [f"{x['run']}, step {x['step']}: {x['why']}. {needs(x['words'])}" for x in saved_stops() if not x["decision"]]
+    except (ValueError, KeyError, IndexError, TypeError):
+        found.append(f"{(OUT / STOPS).relative_to(ROOT)} has a line that cannot be read, so it is not known where M7 stopped")
+    for number, words in ((manifest.get("decision"), P.GO_FREEZE), (source.get("model_a_decision"), f"Model A is {Path(source.get('model_a', '')).parent.name}")):
+        # the runs rest on these two as long as they go on. The frozen file keeps the old number, so a later row for the same words counts
+        if number not in (None, "D87") and not P.standing(words, ROOT):  # D87: a clear winner, which needed no row
+            found.append(P.taken_back(number, words, ROOT) or f"the row {number} no longer approves '{words}'. {needs(words)}")
+    if other := [x for x in other_conditions(manifest) if not x["decision"]]:
+        runs = "; ".join(f"{run} ({', '.join(x['what'])})" for x in other for run in x["runs"])
+        rows = " and ".join(P.row_of_approval(GO_ON_CHANGED.format(x["old"], x["new"]) + "<reason>") for x in other)
+        found.append(f"these runs were made under other conditions than the present ones, so the arms could not be compared: {runs}. M7 goes on only after "
+                     f"a committed row in exactly this form, with a reason in plain words and without a condition: {rows}")
+    found += [f"the weights are not finite numbers in {x['run']}. {needs(GO_ON.format(x['run']))}" for x in broken_weights() if not x["decision"]]
+    if (OUT / "moved.json").exists() and not any(read_json(OUT / "moved.json").get("moved", {}).values()):
+        found.append("no arm has moved from Model A")
+    return found
 
 
 def stop_and_ask(manifest: dict) -> str | None:
-    """The reasons for which nothing in M7 goes on before the owner has decided."""
-    if other := other_conditions(manifest):
-        runs = "; ".join(f"{run} ({', '.join(what)})" for run, what in other.items())
-        return f"{STOP_AND_ASK}these runs were made under other conditions than the present ones, so the arms could not be compared: {runs}"
-    if broken := broken_weights():
-        return (f"{STOP_AND_ASK}the weights are not finite numbers in {', '.join(broken)}. M7 goes on only after a committed row in exactly this "
-                f"form: {P.row_of_approval(GO_ON.format(broken[0]))}")
-    if (OUT / "moved.json").exists() and not any(read_json(OUT / "moved.json").get("moved", {}).values()):
-        return f"{STOP_AND_ASK}no arm has moved from Model A"
-    return None
+    """All open questions in one line."""
+    return STOP_AND_ASK + " ALSO: ".join(found) if (found := open_questions(manifest)) else None
+
+
+def let_pass(manifest: dict) -> dict:
+    """What the owner has let pass. Every report of M7 has to list it."""
+    return {"changed_conditions": [x for x in other_conditions(manifest) if x["decision"]],
+            "stops": [{k: v for k, v in x.items() if k != "words"} for x in saved_stops() if x["decision"]],
+            "not_finite": [x for x in broken_weights() if x["decision"]]}
+
+
+def show_let_pass(found: dict) -> None:
+    """One line for each entry, and nothing if there is none."""
+    lines = [*(f"CHANGED CONDITIONS {x['old']} to {x['new']} ({', '.join(x['what'])}), approved in {x['decision']}, because {x['reason']}; runs from before: {', '.join(x['runs'])}"
+               for x in found["changed_conditions"]),
+             *(f"STOP in {x['run']}, step {x['step']}: {x['why']}; approved in {x['decision']}" for x in found["stops"]),
+             *(f"WEIGHTS NOT FINITE in {x['run']}; approved in {x['decision']}" for x in found["not_finite"])]
+    for line in lines:
+        print(line, flush=True)
 
 
 @dataclass
@@ -266,17 +354,17 @@ def rows_of(order: list[str], items: list[dict], tokenizer) -> list[dict]:
 
 def build(cfg: dict, order: list[str], data: tuple, model, tokenizer, out: Path, **k):
     items, control, _, graphs = data
-    return G.make_trainer(model, tokenizer, rows_of(order, items, tokenizer), P.rewards_of(cfg["arm"], graphs, control, cfg["seed"]), graphs, out, cfg, **k)
+    return G.make_trainer(model, tokenizer, rows_of(order, items, tokenizer), P.rewards_of(cfg["arm"], graphs, control, cfg["seed"]), graphs, out, cfg, stops=OUT / STOPS, **k)
 
 
 def model_a(data: tuple) -> Path:
     return ROOT / data[2]["source"]["model_a"]
 
 
-def run(arm: str, seed: int, steps: int, out: Path, data: tuple, resume: bool = False, stop_at: int | None = None, compare_at: int | None = None, **overrides) -> dict:
+def run(arm: str, seed: int, steps: int, out: Path, data: tuple, resume: bool = False, stop_at: int | None = None, compare_at: int | None = None, changed: bool = False, **overrides) -> dict:
     vram = free_gpu()
     cfg, order = config(arm, seed, steps, data)
-    checkpoint = G.open_run(out, cfg | {"overrides": overrides}, resume)
+    checkpoint = G.open_run(out, cfg | {"overrides": overrides}, resume, changed)
     vram.start()
     model, tokenizer = G.load_model(model_a(data) if cfg["start"] == "model_a" else None, seed)
     import torch
@@ -300,7 +388,7 @@ def train(a) -> int:
     data = load()
     if reason := why_not_yet(f"train {a.arm}_{a.seed}", data[2]):
         return refuse(reason)
-    record = run(a.arm, a.seed, (G.COMMON | G.ARMS[a.arm])["steps"], OUT / f"runs/{a.arm}_{a.seed}", data, a.resume)
+    record = run(a.arm, a.seed, (G.COMMON | G.ARMS[a.arm])["steps"], OUT / f"runs/{a.arm}_{a.seed}", data, a.resume, changed=True)  # why_not_yet() has checked that the owner approved every change
     if not record["finite_weights"]:
         print(f"DIVERGED at step {record['step']}: the run ends here and is not repeated")
         return refuse(stop_and_ask(data[2]) or f"{STOP_AND_ASK}the weights are not finite numbers")
@@ -401,18 +489,21 @@ def verdict(a) -> int:
     if reason := not_committed():
         return refuse(reason)
     data = load()
+    if reason := stop_and_ask(data[2]):
+        return refuse(reason)
     folder = smoke_folder(data[2])
     if missing := [n for n in ("beta0", *LEGS) if not (folder / n / "done").exists()]:
         print(f"ABORT: these legs are not done for this code, these settings and these prompts: {', '.join(missing)}")
         return 1
-    result = judge(folder, model_a(data)) | {"code": G.code_hash(ROOT), "inputs": inputs(data[2])}
+    result = judge(folder, model_a(data)) | {"code": G.code_hash(ROOT), "inputs": inputs(data[2]), "conditions": folder.name, "allowed_by_the_owner": let_pass(data[2])}
     (folder / "result.json").write_text(json.dumps(result, indent=1) + "\n")
     for name, ok in result["checks"].items():
         print(f"{'PASS' if ok else 'FAIL'}  {name}")
     for name, ok in result["resume"]["checks"].items():
         print(f"      {'ok  ' if ok else 'FAIL'}  resume: {name}")
     t = result["timing"]
-    print(f"resume: weights {100 * result['resume']['weights_gap']:.1f}% of the distance trained apart, two equal runs {100 * result['resume']['weights_gap_of_equal_runs']:.1f}%")
+    print(f"resume: weights {100 * result['resume']['weights_gap']:.1f}% of the distance trained apart, two equal runs {100 * result['resume']['weights_gap_of_equal_runs']:.1f}%, "
+          f"limit {100 * result['resume']['weights_limit']:.1f}%")
     e, pairs = result["engine"], result["loss_against_hand"]
     print(f"engine after {LEGS['engine'][2]} training steps: log-probabilities {e['gap_now']:.4f} from the present adapter and {e['gap_start']:.4f} from the starting one, on average over "
           f"{e['tokens']} tokens; it has gone {100 * e['followed']:.0f}% of the way; excess of the squared distance {e['closer'].get('delta', 0):.2g}, lower end {e['closer']['ci_low']:.2g}")
@@ -421,6 +512,9 @@ def verdict(a) -> int:
           f"steps from the base model: {', '.join(f'{s:.0f}' for s in t['c1_step_seconds'])} s")
     print(f"peak GPU memory: {max(result['peak_device_mib'].values())} MiB")
     print("GPU CHECKS " + ("PASSED" if result["passed"] else "FAILED: no run may start") + f" ({folder.relative_to(ROOT)}/result.json)")
+    show_let_pass(result["allowed_by_the_owner"])
+    if wrong := [name for name, ok in result["checks"].items() if name.startswith("beta 0") and not ok]:
+        return refuse(f"{STOP_AND_ASK}a KL error, these checks failed: {'; '.join(wrong)}")
     if result["ask"]:
         return refuse(f"{STOP_AND_ASK}two equal runs drift {100 * result['resume']['weights_gap_of_equal_runs']:.0f}% of the distance trained apart, the limit is {100 * G.MAX_DRIFT:.0f}%. "
                       "The resume test cannot tell a wrong resume from this")
@@ -429,13 +523,13 @@ def verdict(a) -> int:
 
 def seeds(a) -> int:
     """Section 2 of the plan: ten seeds if a 500-step run takes 5 hours or less, else the first five. Decided once."""
-    if (ROOT / SEEDS).exists():
-        return refuse(f"{SEEDS} exists; the number of seeds is decided once")
     if reason := not_committed():
         return refuse(reason)
     manifest = load()[2]
     if reason := stop_and_ask(manifest):
         return refuse(reason)
+    if (ROOT / SEEDS).exists():
+        return refuse(f"{SEEDS} exists; the number of seeds is decided once")
     result = read_json(smoke_folder(manifest) / "result.json")
     if not result.get("passed"):
         print("ABORT: the GPU checks have not passed for this code, these settings and these prompts")
@@ -517,8 +611,8 @@ def main(argv: list[str] | None = None) -> int:
         p.error("devselect needs --arm and --seed, or --model-a")
     try:
         return {"smoke": smoke, "verdict": verdict, "seeds": seeds, "train": train, "devselect": devselect}[a.command](a)
-    except G.StopAndAsk as e:
-        return refuse(f"{STOP_AND_ASK}{e}")
+    except G.StopAndAsk as e:  # a saved stop names the row that it needs
+        return refuse(stop_and_ask(P.load_manifest(ROOT)) or f"{STOP_AND_ASK}{e}")
 
 
 if __name__ == "__main__":

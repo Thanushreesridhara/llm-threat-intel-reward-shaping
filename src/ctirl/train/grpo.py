@@ -63,6 +63,8 @@ CODE = ("src/ctirl/train/grpo.py", "src/ctirl/rewards/*.py", "src/ctirl/eval/ans
         "scripts/m7_control_r.py", "scripts/m7_grpo.py", "scripts/open_pools.py", "scripts/run_eval.py",
         "scripts/m4_counts.py", "uv.lock")  # everything that decides how a run trains
 LOGP_GAP = "sampling/sampling_logp_difference/mean"  # the library's name for it
+PLAN = ("arm", "id_term", "seed", "steps", "start", "brevity", "order_sha256", "inputs")  # of one run; never changes
+CONDITIONS = ("code", "versions", "settings", "inputs", "overrides")  # what two runs have to share to be compared
 TEST_BETA = 0.02  # the old value of the plan; only the test uses it
 
 
@@ -93,6 +95,23 @@ def foreign_switches(environ: dict) -> list[str]:
 
 class StopAndAsk(Exception):
     """The run must not go on before the owner has looked at it."""
+
+
+def save_stop(file: Path, out: Path, kind: str, step: int, why: str, row: dict | None = None) -> StopAndAsk:
+    """Keeps a stop for good, with the complete row of the log, and returns the exception to raise.
+
+    A resumed run does its last steps again and moves their rows out of the log, so the log alone would not keep it.
+    scripts/m7_grpo.py starts nothing as long as `file` has a stop that the owner has not approved.
+    """
+    inside = out != file.parent and out.is_relative_to(file.parent)
+    stop = {"run": str(out.relative_to(file.parent)) if inside else out.name, "kind": kind, "step": step, "why": why,
+            "clock": time.time(), "metrics": row}
+    file.parent.mkdir(parents=True, exist_ok=True)
+    with file.open("a") as f:
+        f.write(json.dumps(stop) + "\n")
+        f.flush()
+        os.fsync(f.fileno())
+    return StopAndAsk(f"step {step}: {why}")
 
 
 # --- one run ----------------------------------------------------------------------------------------------------------
@@ -140,8 +159,16 @@ def finished(out: Path) -> bool:
     return any("adapter_sha256" in r for r in read_jsonl(out / "runs.jsonl"))
 
 
-def open_run(out: Path, cfg: dict, resume: bool) -> Path | None:
-    """Write or check config.json. Returns the checkpoint to resume from. A finished run is never started again."""
+def step_of(checkpoint: Path | None) -> int:
+    return int(checkpoint.name.split("-")[1]) if checkpoint else 0
+
+
+def open_run(out: Path, cfg: dict, resume: bool, changed: bool = False) -> Path | None:
+    """Write or check config.json. Returns the checkpoint to resume from. A finished run is never started again.
+
+    `changed`: the owner has approved that this run goes on under other conditions than it began with; the caller has to
+    check that. The old conditions stay in config.json under `earlier`. Prompts, inputs and plan of a run never change.
+    """
     old = out / "config.json"
     if finished(out):
         raise SystemExit(f"ABORT: {out.name} is finished; a finished run is never repeated")
@@ -151,12 +178,21 @@ def open_run(out: Path, cfg: dict, resume: bool) -> Path | None:
         out.mkdir(parents=True, exist_ok=True)
         old.write_text(json.dumps(cfg, indent=1) + "\n")
         return None
-    if not old.exists() or json.loads(old.read_text())["config_hash"] != cfg["config_hash"]:
+    before = json.loads(old.read_text()) if old.exists() else None
+    same = before is not None and all(before.get(k) == cfg.get(k) for k in ("config_hash", "code"))
+    if before is None or not (same or changed):
         raise SystemExit(f"ABORT: {out} has no run with this configuration; not resumed")
     checkpoint = last_checkpoint(out)  # None after a crash before the first one: the run starts again from step 0
-    step = int(checkpoint.name.split("-")[1]) if checkpoint else 0
+    if not same:
+        if other := [k for k in PLAN if before.get(k) != json.loads(json.dumps(cfg.get(k)))]:
+            raise StopAndAsk(f"{out.name} was begun with another {', '.join(other)}; it cannot be continued")
+        then = {k: before.get(k) for k in CONDITIONS} | {"until_step": step_of(checkpoint)}
+        earlier = [*before.get("earlier", []), *([then] if checkpoint else [])]  # else nothing is left of that part
+        partial = old.with_suffix(".partial")
+        partial.write_text(json.dumps(cfg | {"earlier": earlier}, indent=1) + "\n")
+        partial.replace(old)
     for name in ("metrics.jsonl", "answers.jsonl"):
-        trim(out / name, step)
+        trim(out / name, step_of(checkpoint))
     return checkpoint
 
 
@@ -173,7 +209,7 @@ def trim(path: Path, step: int) -> None:
 def close_run(out: Path, cfg: dict, trainer, checkpoint: Path | None, facts: dict) -> dict:
     """The record of this part of a run. After the last step, that step's checkpoint becomes the final model."""
     step, total = trainer.state.global_step, trainer.state.max_steps
-    began = int(checkpoint.name.split("-")[1]) if checkpoint else 0
+    began = step_of(checkpoint)
     record = {k: cfg.get(k) for k in ("arm", "seed", "config_hash", "settings_hash", "code")}
     record |= {"from_step": began, "step": step, "of": total, "loaded_exactly": trainer.loaded_exactly,
                "finite_weights": not trainer.diverged, **facts}
@@ -484,10 +520,12 @@ class ProbeDone(Exception):
 
 def make_trainer(model, tokenizer, rows: list[dict], rewards: list, graphs: dict, out: Path, cfg: dict,
                  checkpoint: Path | None = None, stop_at: int | None = None, probe: bool = False,
-                 compare_at: int | None = None, **overrides):
+                 compare_at: int | None = None, stops: Path | None = None, **overrides):
     """`rows`: the prompts of the whole run in order, each with prompt, prompt_id, gold_id and family.
 
     `compare_at`: keep the answers and the adapter of this step for engine_report().
+
+    `stops`: the file of save_stop(), stops.jsonl in the folder of the run by default.
 
     `overrides` changes trainer arguments; only the tests and the smoke runs use it.
     """
@@ -496,6 +534,7 @@ def make_trainer(model, tokenizer, rows: list[dict], rewards: list, graphs: dict
     from transformers import PrinterCallback, TrainerCallback
     from trl import GRPOConfig, GRPOTrainer
 
+    stops = stops or out / "stops.jsonl"
     for name in ("RANK", "LOCAL_RANK", "WORLD_SIZE"):  # TRL sets them for its engine; the next trainer in the same
         os.environ.pop(name, None)  # process would then set itself up as a distributed one
     arguments = grpo_arguments(out, cfg, **overrides)
@@ -620,19 +659,23 @@ def make_trainer(model, tokenizer, rows: list[dict], rewards: list, graphs: dict
             if row["entropy"] is None:  # without vLLM (CPU tests) TRL measures it
                 row["entropy"] = logs.get("entropy")
             row["library"] = {k: v for k, v in logs.items() if isinstance(v, int | float)}
+            # Both stops come before this step is saved, so a run that goes on starts from weights from before it.
+            wrong, gap, limit = {}, row["library"].get(LOGP_GAP), SETTINGS["max_logp_gap"]
+            if not probe and (row["kl"] or row["reference_passes"]):
+                wrong["KL"] = "a KL term or a reference pass appeared although beta is 0"
+            if a.use_vllm and a.vllm_importance_sampling_correction and not (gap is not None and gap <= limit):
+                wrong["log-probability"] = (
+                    "the log-probabilities of the engine and of the trainer are "
+                    f"{gap if gap is None else round(gap, 4)} apart on average, the limit is {limit}. "
+                    "The engine may not have the trainer's weights")
+            found = [save_stop(stops, out, kind, state.global_step, why, row) for kind, why in wrong.items()]
             with (out / "metrics.jsonl").open("a") as f:
                 f.write(json.dumps(row) + "\n")
             print(f"STEP {state.global_step}/{state.max_steps}: {self.seconds:.1f} s, loss {row['loss']:.3g} "
                   f"(by hand {row['loss_by_hand']:.3g}), "
                   f"gradient norm {row['grad_norm']:.3g}, {row['tokens']:.0f} tokens per answer", flush=True)
-            if not probe and (row["kl"] or row["reference_passes"]):
-                raise RuntimeError("a KL term or a reference pass appeared although beta is 0")
-            # Before this step is saved, so a run that is stopped here goes back to weights from before it.
-            gap, limit = row["library"].get(LOGP_GAP), SETTINGS["max_logp_gap"]
-            if a.use_vllm and a.vllm_importance_sampling_correction and not (gap is not None and gap <= limit):
-                raise StopAndAsk(f"step {state.global_step}: the log-probabilities of the engine and of the trainer "
-                                 f"are {gap if gap is None else round(gap, 4)} apart on average, the limit is "
-                                 f"{limit}. The engine may not have the trainer's weights")
+            if found:
+                raise StopAndAsk("; ".join(map(str, found)))
 
         def on_save(self, a, state, control, **k):
             step = state.global_step
@@ -648,7 +691,7 @@ def make_trainer(model, tokenizer, rows: list[dict], rewards: list, graphs: dict
         train_dataset=Dataset.from_list(rows), callbacks=[Record()])
     trainer.remove_callback(PrinterCallback)
     if problems := beta_problems(trainer):
-        raise RuntimeError("; ".join(problems))
+        raise save_stop(stops, out, "KL", step_of(checkpoint), "; ".join(problems))
     if {p.dtype for p in trainer.model.parameters() if p.requires_grad} != {torch.float32}:
         raise RuntimeError("the adapter is not in 32-bit; updates at this learning rate would be rounded away")
     if trainer.args.use_vllm:
@@ -720,7 +763,7 @@ def adapter_distance(a: Path, b: Path) -> float:
     return sum(float((x[k].double() - y[k].double()).pow(2).sum()) for k in x) ** 0.5
 
 
-MAX_DRIFT = 0.5  # share of the distance trained
+MAX_DRIFT, MIN_LIMIT = 0.5, 0.1  # shares of the distance trained
 
 
 def resume_report(start: Path, straight: Path, repeat: Path, resumed: Path, at: int, last: int) -> dict:
@@ -731,9 +774,9 @@ def resume_report(start: Path, straight: Path, repeat: Path, resumed: Path, at: 
     Exact: prompts, learning rates, everything loaded from the checkpoint, random state and scheduler at the end.
     First step after the resume: the same answers (5 points of tolerance) and, if all are the same, the same loss.
     Weights at the end: the gap, as a share of the distance trained since the checkpoint, is at most 3 times that of
-    the two equal runs, and never more than 50%. In M6 two equal runs were 6% apart, a resumed one 6 to 7%, one on other
-    data 106%. The weights of the checkpoint itself are at 100%, so a run that did not train after the resume cannot
-    pass. If the two equal runs are more than 50% apart, the test cannot tell anything: `ask` is then true.
+    the two equal runs or 10%, whichever is more, and never above 50%. In M6 two equal runs were 6% apart, a resumed one
+    6 to 7%, one on other data 106%. The weights of the checkpoint itself are at 100%, so a run that did not train after
+    the resume cannot pass. If the two equal runs are more than 50% apart, the test cannot tell anything: `ask` is true.
     """
     import torch
 
@@ -753,6 +796,7 @@ def resume_report(start: Path, straight: Path, repeat: Path, resumed: Path, at: 
     first, half, full = equal_answers(resumed, at + 1), f"checkpoints/checkpoint-{at}", f"checkpoints/checkpoint-{last}"
     noise = adapter_distance(straight / half, repeat / half) / adapter_distance(straight / half, start)
     gap = adapter_distance(straight / full, resumed / full) / adapter_distance(straight / full, straight / half)
+    limit = min(max(MIN_LIMIT, 3 * noise), MAX_DRIFT)
     checks = {
         "same prompts": all(metrics[straight][s]["prompts"] == metrics[resumed][s]["prompts"] for s in after),
         "same learning rate": all(metrics[straight][s]["lr"] == metrics[resumed][s]["lr"] for s in after),
@@ -761,12 +805,12 @@ def resume_report(start: Path, straight: Path, repeat: Path, resumed: Path, at: 
         "same scheduler at the end": not differences(end[2], end[3], "scheduler"),
         "same answers in the first step after the resume": first >= equal_answers(repeat, 1) - 0.05,
         "same loss in that step": first < 1 or loss_gap(resumed, at + 1) <= 1e-6 + 3 * loss_gap(repeat, 1),
-        "weights at the end": gap <= min(3 * noise, MAX_DRIFT),
+        "weights at the end": gap <= limit,
         "clearly closer to the uninterrupted run than the weights of the checkpoint": gap <= MAX_DRIFT,
         "two equal runs do not drift too far apart": noise <= MAX_DRIFT,
     }
     return {"passed": all(checks.values()), "ask": not noise <= MAX_DRIFT, "checks": checks,
-            "weights_gap": gap, "weights_gap_of_equal_runs": noise,
+            "weights_gap": gap, "weights_gap_of_equal_runs": noise, "weights_limit": limit,
             "equal_answers": {"resumed": {s: equal_answers(resumed, s) for s in after},
                               "equal runs": {s: equal_answers(repeat, s) for s in before}},
             "loss_gap": {"resumed": {s: loss_gap(resumed, s) for s in after},

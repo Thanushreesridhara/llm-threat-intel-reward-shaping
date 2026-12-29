@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 import tiny_world
-from tiny_plan import saved
+from tiny_plan import approval, saved, stop, wanted
 
 import m7_accept as A  # isort: skip  # tiny_world has added scripts/ to the path
 import m7_all as Y  # isort: skip
@@ -298,6 +298,127 @@ def test_weights_that_are_not_finite_stop_everything_until_the_owner_has_decided
         assert Y.main(RUN) == code
 
 
+def decide(plan, *rows: str) -> None:
+    file = plan.root / "DECISIONS.md"
+    write(plan.root, "DECISIONS.md", (file.read_text() if file.exists() else "") + "".join(r + "\n" for r in rows))
+    commit(plan.root, "DECISIONS.md")
+
+
+@pytest.mark.parametrize(("run", "kind"), [("runs/C_42", "log-probability"), ("runs/C_42", "KL"), ("smoke/0123456789ab/engine", "log-probability")])
+def test_a_saved_stop_keeps_the_runner_from_starting_anything_and_status_shows_it(plan, capsys, run, kind):
+    ready(plan)
+    stop(plan.root, run, 7, kind)  # also one of GPU checks for code that has changed since
+    capsys.readouterr()
+    assert Y.main(RUN) == 3 and not plan.started
+    name, words = run.split("/")[-1], wanted(capsys.readouterr().out)
+    assert len(words) == 1 and kind in words[0] and name in words[0] and "step 7" in words[0]
+    assert Y.main(["--status"]) == 0
+    shown = capsys.readouterr().out
+    assert f"{name}, step 7: made up {kind}" in shown and "OPEN" in shown and wanted(shown) == words and "next: " in shown
+    decide(plan, approval("D30", words[0].replace("step 7", "step 8")))
+    assert Y.main(RUN) == 3 and not plan.started
+    decide(plan, approval("D31", words[0]))
+    assert Y.main(RUN) == 0 and plan.started
+    capsys.readouterr()
+    assert Y.main(["--status"]) == 0
+    shown = capsys.readouterr().out
+    assert f"{name}, step 7: made up {kind}" in shown and "D31" in shown and "OPEN" not in shown  # it stays visible
+
+
+def test_a_file_of_stops_that_cannot_be_read_stops_too(plan, capsys):
+    ready(plan)
+    stop(plan.root, "runs/C_42", 7)
+    file = X.OUT / "stops.jsonl"
+    for text in (file.read_text()[:-20], "7\n", "{}\n", ""):  # cut short by a crash, or not a stop at all; an empty file is none
+        file.write_text(text)
+        assert Y.main(RUN) == (3 if text else 0) and bool(plan.started) is (not text) and ("stops.jsonl" in capsys.readouterr().out) is bool(text)
+        assert Y.main(["--status"]) == 0 and ("stops.jsonl" in capsys.readouterr().out) is bool(text)
+
+
+def test_every_open_question_is_named_at_once(plan, capsys):
+    ready(plan)
+    stop(plan.root, "runs/C_42", 7)
+    stop(plan.root, "runs/R_42", 9, "KL")
+    write(X.OUT, "runs/Bp_42/runs.jsonl", json.dumps({"adapter_sha256": "x", "finite_weights": False}) + "\n")
+    write(X.OUT, "runs/Bp_42/config.json", saved(plan.root))
+    capsys.readouterr()
+    assert Y.main(RUN) == 3 and len(wanted(capsys.readouterr().out)) == 3
+
+
+def test_changed_conditions_go_on_only_with_a_row_that_names_both_hashes_and_the_reason(plan, capsys):
+    ready(plan)
+    assert Y.main(RUN) == 0  # seed 42 of the three arms
+    plan.started.clear()
+    capsys.readouterr()
+    write(plan.root, "uv.lock", "one package is newer")
+    commit(plan.root, "uv.lock")
+
+    def asked() -> list[str]:
+        assert Y.main(RUN) == 3 and not plan.started
+        return wanted(capsys.readouterr().out)
+
+    words = asked()
+    assert len(words) == 1
+    form = re.fullmatch(r"(go on with M7 with changed conditions )([0-9a-f]{12}) to ([0-9a-f]{12}), because <reason>", words[0])
+    old, new = form[2], form[3]
+    assert old != new
+    reason = "the resume code had an error that this version corrects"
+    good = f"{form[1]}{old} to {new}, because {reason}"
+    bad = [words[0], good.replace(reason, ""), good.replace(reason, "x"), good.split(", because")[0], good.replace(old, "0" * 12), good.replace(new, "0" * 12),
+           f"{form[1]}{new} to {old}, because {reason}", good + ", if the checks pass", good + "?", good + ", but not yet approved"]
+    for n, text in enumerate(bad):
+        decide(plan, approval(f"D{40 + n}", text))
+        assert asked() == words, text
+    decide(plan, approval("D60", good))
+    assert Y.main(RUN) == 0
+    assert names(plan.started)[:2] == ["m7_smoke", "train Bpp 42"]  # the GPU checks run again, the finished runs do not
+    shown = capsys.readouterr().out.splitlines()
+    line = [x for x in shown if old in x and new in x and "D60" in x and reason in x and "C_42" in x and "training code" in x]
+    assert line and shown.index(line[-1]) > max(n for n, x in enumerate(shown) if "GO to M10" in x)  # the last report names it
+    assert Y.main(["--status"]) == 0
+    assert any(old in x and new in x and "D60" in x and reason in x for x in capsys.readouterr().out.splitlines())
+
+    # a second change needs its own rows: one for the runs from before the first change and one for those after it
+    (X.OUT / "accept.json").unlink()
+    plan.started.clear()
+    write(plan.root, "uv.lock", "another one is newer")
+    commit(plan.root, "uv.lock")
+    words = asked()
+    assert len(words) == 2 and old in words[0] + words[1] and new in words[0] + words[1]
+    decide(plan, approval("D61", words[0].replace("<reason>", reason)))
+    assert asked() == words[1:]
+    decide(plan, approval("D62", words[1].replace("<reason>", reason)), "| D63 | D60 is withdrawn | Owner |")  # no longer needed
+    assert Y.main(RUN) == 0
+    capsys.readouterr()
+    decide(plan, "| D64 | I take D61 back | Owner |")
+    plan.started.clear()
+    assert asked() == words[:1]
+
+
+def test_a_withdrawn_choice_of_model_a_or_a_withdrawn_freeze_stops_everything(plan, capsys):
+    manifest = json.loads((plan.root / P.MANIFEST).read_text())
+    manifest |= {"decision": "D3", "source": manifest["source"] | {"model_a": "outputs/m6/sft/v24_42/adapter", "model_a_decision": "D4"}}
+    write(plan.root, P.MANIFEST, json.dumps(manifest))
+    commit(plan.root, P.MANIFEST)
+    decide(plan, approval("D3", P.GO_FREEZE), approval("D4", "Model A is v24_42"))
+    ready(plan)
+    for number, row, words in (("D4", "| D5 | D4 is withdrawn | Owner |", "Model A is v24_42"), ("D3", "| D7 | WITHDRAWN: D3 | Owner |", P.GO_FREEZE)):
+        decide(plan, row)
+        plan.started.clear()
+        capsys.readouterr()
+        assert Y.main(RUN) == 3 and not plan.started
+        shown = capsys.readouterr().out
+        assert "STOP AND ASK: " in shown and number in shown and wanted(shown) == [words]
+        decide(plan, approval(f"D{int(row[3]) + 1}", words))
+        assert X.stop_and_ask(P.load_manifest(plan.root)) is None  # approved again
+    rows = [approval("D3", P.GO_FREEZE), approval("D4", "Model A is v24_42")]
+    for text, asked in ((rows, []), ([rows[0], "| D4 | taken out | Owner |"], ["Model A is v24_42"]), (rows[1:], [P.GO_FREEZE]),
+                        ([*rows, "| D4 | another row with this number | Owner |"], ["Model A is v24_42"])):  # the row itself was changed or taken out
+        write(plan.root, "DECISIONS.md", "".join(f"{x}\n" for x in text))
+        commit(plan.root, "DECISIONS.md")
+        assert wanted(X.stop_and_ask(P.load_manifest(plan.root)) or "") == asked
+
+
 def test_a_run_that_says_stop_and_ask_is_not_tried_again(plan, capsys):
     ready(plan)
     plan.faults = {"train --arm C": [{"line": "STOP AND ASK: step 7: the log-probabilities are too far apart", "code": 3, "checkpoint": 25}]}
@@ -495,3 +616,34 @@ def test_the_whole_milestone_in_small_with_a_crash_on_the_way(small, capsys, mon
     assert len(codes) == 1  # B', C, R and B'' of one seed trained with the same settings
     assert json.loads((X.OUT / "accept.json").read_text())["valid_format"] == dict.fromkeys(want, 1.0)
     assert Y.main(["--status"]) == 0 and "nothing, M7 is finished" in capsys.readouterr().out
+
+
+def test_a_gap_in_one_step_stops_the_runner_and_starting_it_again_does_not_get_past_it(small, capsys, monkeypatch):
+    """The case of the recheck: the engine is off by 0.06 in a single step of C with seed 42. The real steps, the real trainer."""
+    Y.main(RUN)
+    commit(small, X.SEEDS)
+    monkeypatch.setattr(P, "changed", lambda root: [])  # this scratch repository leaves some files uncommitted
+    scored, calls = tiny.Engine.scored, []
+
+    def one_bad_step(self, output, params):
+        calls.append(1)
+        tiny.Engine.offset = 0.06 if (4 + 2) * 48 < len(calls) <= (4 + 3) * 48 else 0.0  # step 3 of the second run, after its first checkpoint
+        return scored(self, output, params)
+
+    monkeypatch.setattr(tiny.Engine, "offset", 0.0)
+    monkeypatch.setattr(tiny.Engine, "scored", one_bad_step)
+    capsys.readouterr()
+    assert Y.main(RUN) == 3 and "CRASHED" not in (shown := capsys.readouterr().out)
+    words, folder = wanted(shown), X.OUT / "runs/C_42"
+    assert words == ["go on with M7 after the log-probability stop in C_42 at step 3"]
+    files = {f: f.read_bytes() for f in folder.rglob("*") if f.is_file()}
+    assert Y.main(RUN) == 3 and X.main(["train", "--arm", "C", "--seed", "42", "--go", "D2", "--resume"]) == 3
+    assert files == {f: f.read_bytes() for f in folder.rglob("*") if f.is_file()} and not (X.OUT / "runs/R_42").exists()  # nothing has moved
+    capsys.readouterr()
+    assert Y.main(["--status"]) == 0 and wanted(capsys.readouterr().out) == words
+    write(small, "DECISIONS.md", (small / "DECISIONS.md").read_text() + approval("D7", words[0]) + "\n")
+    commit(small, "DECISIONS.md")
+    assert Y.main(RUN) == 0
+    shown = capsys.readouterr().out
+    assert "C: moved\n" in shown and "STOP in C_42, step 3: the log-probabilities" in shown and "approved in D7" in shown
+    assert [(r["from_step"], r["step"]) for r in G.read_jsonl(folder / "runs.jsonl")] == [(2, 4)]

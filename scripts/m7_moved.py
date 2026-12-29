@@ -3,9 +3,10 @@
 
   m7_moved.py      needs m7_grpo.py devselect for Bp, C and R with seed 42 and for --model-a
 
-Prints "moved" or "not moved" for each arm and nothing else, and writes the same to outputs/m7/moved.json, once. From the evaluation
-files it takes the item, the number of the sample and the answer; it never looks at a gold ID, an answer type or a score.
-The exit code is 3, stop and ask, if no arm has moved or if the weights of an arm are not finite numbers. Such an arm never counts as moved.
+Prints "moved" or "not moved" for each arm, below that what the owner has let pass (a change of the conditions, a stop) if there is
+anything, and nothing else. Writes the same to outputs/m7/moved.json, once. From the evaluation files it takes the item, the number of the
+sample and the answer; it never looks at a gold ID, an answer type or a score. The exit code is 3, stop and ask, if no arm has moved or if
+the weights of an arm are not finite numbers. Such an arm never counts as moved.
 """
 
 import hashlib
@@ -78,9 +79,11 @@ def main() -> int:
             verdicts[arm] = moved(answers(folder / f"devselect/step-{last['of']:04d}", 5, last["adapter_sha256"]), model, second)
         else:
             verdicts[arm], notes[arm] = False, " (its weights are not finite numbers, so it has no answers)"
-    result.write_text(json.dumps({"moved": verdicts, "rule_sha256": hashlib.sha256((ROOT / RULE).read_bytes()).hexdigest()}, indent=1) + "\n")
+    allowed = X.let_pass(P.load_manifest(ROOT))
+    result.write_text(json.dumps({"moved": verdicts, "rule_sha256": hashlib.sha256((ROOT / RULE).read_bytes()).hexdigest(), "allowed_by_the_owner": allowed}, indent=1) + "\n")
     for arm, yes in verdicts.items():
         print(f"{G.LABELS.get(arm, arm)}: {'moved' if yes else 'not moved'}{notes.get(arm, '')}")
+    X.show_let_pass(allowed)
     if not any(verdicts.values()):
         print("STOP AND ASK: no arm has moved from Model A")
         return 3

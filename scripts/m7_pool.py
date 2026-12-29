@@ -9,8 +9,8 @@ reports/M7_plan.md). Runs no model.
                                          | DNN | APPROVED: Model A is quote_42 | Owner |   (a folder in outputs/m6/sft)
 
 ROLLOUT_DIR is the --out folder of: run_eval.py --system adapter --adapter MODEL_A --tasks grpo-train --samples 8 --training-sampling,
-with or without --prompt-tokens-max 1536. Model A has to answer as in training (GRPO_SAMPLING in scripts/open_pools.py). As long as that
-differs from the evaluation, the test of D93 has to have passed.
+with or without --prompt-tokens-max 1536, and with --sampling-seed 1000 (D100). Model A has to answer as in training (GRPO_SAMPLING in
+scripts/open_pools.py). As long as that differs from the evaluation, the test of D93 has to have passed.
 
 Kept are the 6,000 GRPO prompts without the 13 over 1,536 tokens and without those that Model A gets right 8 times out of 8 within the
 first 1,024 tokens (D90, D91). The exit code is 3, stop and ask, if fewer than 3,000 are left or if no version of R is within its limits.
@@ -26,6 +26,7 @@ import json
 import re
 import subprocess
 import sys
+from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
@@ -49,6 +50,7 @@ RULES = ("scripts/m7_pool.py", "scripts/m7_control_r.py", "scripts/m7_advantages
 GO_FREEZE = "freeze the pruned GRPO pool"
 WATCHED = ("src", "uv.lock", "scripts/m7_*", "scripts/run_eval.py", "scripts/open_pools.py", "scripts/m4_counts.py", "docs/m7_*")  # nothing starts while one of them is changed and not committed
 SAMPLES, MIN_KEPT, LONG_PROMPTS, SHALLOW_LIMIT = 8, 3000, 13, 0.95
+PRUNING_SEED = 1000  # D100: new samples, not those of the rollouts for information only (seed 42)
 MAX_NEW, MAX_PROMPT = G.SETTINGS["trainer"]["max_completion_length"], G.SETTINGS["max_prompt"]
 
 
@@ -65,24 +67,131 @@ def row_of_approval(words: str, number: str = "Dnn") -> str:
     return f"| {number} | APPROVED: {words} | Owner |"
 
 
-def standing(words: str, root: Path = ROOT) -> set[str]:
-    """The numbers of the committed decisions that approve exactly `words` and still stand.
+FORM = re.compile(r"\| (D\d+) \| APPROVED: ([^|]+) \| Owner \|")
+TAKES_BACK = re.compile(r"\b(?:withdr[ae]w\w*|revo[kc]\w*|rescind\w*|retract\w*|repeal\w*|annul\w*|nullif\w*|void(?:ed)?|disapprov\w*|(?:take[ns]?|taking|took)\b.{0,80}?\bback)\b")
+ENDS = re.compile(r"\b(?:cancel\w*|no longer|any ?more|not (?:valid|approved|in force)|invalid(?:ate[sd]?)?|suspend\w*|on hold|supersed\w*|overrul\w*|lapse[sd]?|expire[sd]?)\b")
+DOUBTS = re.compile(r"\b(?:not?|never|cannot|(?:do|does|did|is|are|was|were|ca|wo|must|should)nt|stop|until|unless|replac\w*|wait|paus\w*|undo\w*)\b")
+OF_APPROVALS = re.compile(r"\b(?:approv\w*|permission|consent|go|go-ahead|allowed)\b")
+# The words of every approval that an M7 script asks for (a test compares them with scripts/m7_grpo.py), as plain() writes them. A row that
+# refuses or withdraws one of them is clear about what it means, also if that was never approved.
+SCOPES = re.compile(r"freeze the pruned grpo pool|model a is \w+|go for the m7 (?:smoke test and timing run|grpo runs)|go on with m7 (?:after the [\w-]+ stop in "
+                    r"(?:gpu check )?\w+ at step \d+(?:, time \d+)?|after weights that are not finite in \w+|with changed conditions \w+ to \w+)")
+SHORT = 150  # characters: a sentence of the owner up to this length is read as a whole
+MORE = re.compile(r"\b(?:all|every\w*|each|any|both|others?|remaining|rest|previous|earlier|later|following|since|also|too|and (?!d ?\d|scope[\dx]))")
+
+
+@dataclass
+class Approval:
+    number: str
+    words: str
+    line: int
+    taken_back: str = ""  # which later row takes it back, or can be read that way
+
+
+def plain(text: str) -> str:
+    return " ".join(re.sub(r"[*`~'\"\u2019]", "", text).lower().split())
+
+
+def numbers(text: str) -> set[int]:
+    """The decisions that a text names: D5, "decision 5", and every number of "D4 to D6"."""
+    named = {int(n) for n in re.findall(r"\b(?:d|decision|row|number)[ -]?0*(\d{1,6})\b", text)}
+    for a, b in re.findall(r"\bd ?0*(\d{1,6}) ?(?:-|\u2013|\u2014|to|through|until) ?d? ?0*(\d{1,6})\b", text):
+        named |= set(range(int(a), min(int(b), int(a) + 10000) + 1))
+    return named
+
+
+def takes_back(line: str, number: str, words: str, scopes: list[str]) -> bool:
+    """Does this later line take back the approval `number` for `words`? If that is unclear, it does.
+
+    `scopes`: the words of all approvals above this line, the longest first. They are read as names, so the "not" in one of them is no doubt
+    about anything.
+    Yes, if a sentence names the approval, by number or words, and says that it is withdrawn, cancelled, no longer valid or the like, whoever
+    wrote the row. In a row of the owner also: a sentence that names it with a "not", "stop", "until" or the like (in a long sentence, the
+    part between two commas); a withdrawal in the sentence before or after the one that names it; and a withdrawal that names no approval,
+    or another one together with "all", "later", "and ...".
+    No, if the row only mentions the approval, or clearly withdraws another one. A new approval that says "go ..." takes back only what it
+    names: the reason in it may well speak of something that is no longer valid.
+    """
+    text, table, new = plain(line), line.lstrip().startswith("|"), FORM.fullmatch(line)
+    owner = not table or "owner" in text.rstrip(" |").rsplit("|", 1)[-1] or "(owner" in text  # the two ways in which the log marks them
+    if table:
+        text = text.lstrip("| ").partition("|")[2]  # without its own number
+    for n, scope in enumerate(scopes):
+        if new and scope == new[2]:
+            continue  # what it approves can be a withdrawal
+        text = re.sub(rf"(?<![\w-]){re.escape(plain(scope))}(?![\w-])", f"scope{n}", text)
+    text = text if new else SCOPES.sub("scopex", text)
+    own, me = int(number[1:]), re.compile(rf"\bscope{scopes.index(words)}\b")
+
+    def named(sentence: str) -> bool:
+        return own in numbers(sentence) or bool(me.search(sentence))
+
+    def another(sentence: str) -> bool:
+        return not named(sentence) and bool(numbers(sentence) or re.search(r"\bscope[\dx]", sentence)) and not MORE.search(sentence)
+
+    def ended(sentence: str) -> bool:
+        return bool(TAKES_BACK.search(sentence) or ENDS.search(sentence))
+
+    def in_doubt(sentence: str) -> bool:
+        parts = [sentence] if len(sentence) <= SHORT else re.split(r"[;:()]|,(?! ?(?:and )?d ?\d)", sentence)
+        return any(named(x) and DOUBTS.search(x) for x in parts)
+
+    sentences = [x for x in re.split(r"(?<=[.;!?])\s+", text) if x.strip(" |")]
+    if any(named(x) and ended(x) for x in sentences):
+        return True
+    if not owner:
+        return False
+    if any(map(named, sentences)):
+        near = any(ended(x) and not another(x) and any(map(named, sentences[max(0, n - 1) : n + 2])) for n, x in enumerate(sentences))
+        return near or not new and any(map(in_doubt, sentences))
+    if new and new[2].startswith("go "):
+        return False
+    return any((TAKES_BACK.search(x) or ENDS.search(x) and OF_APPROVALS.search(x)) and not another(x) for x in sentences)
+
+
+def approvals(text: str) -> list[Approval]:
+    """The approvals in the text of DECISIONS.md, each with the later row that takes it back, if there is one.
 
     A row counts only if it is row_of_approval() and nothing else, character for character. So a negation, a quotation, a longer text or
-    "Owner to decide" is no approval, and neither is an example in a code block or a comment, or a number that two rows share. A later line
-    with "WITHDRAWN: <words>" takes the approval back, in whatever form it is written.
+    "Owner to decide" is no approval, and neither is an example in a code block or a comment. A number that two rows share is unclear.
     """
-    lines, found, block, comment = (committed("DECISIONS.md", root) or "").splitlines(), set(), False, False
-    numbers = [m[1] for x in lines if (m := re.match(r"\W*(D\d+)\W*\|", x))]
-    for line in lines:
+    lines, found, block, comment = text.splitlines(), [], False, False
+    used = [m[1] for x in lines if (m := re.match(r"\W*(D\d+)\W*\|", x))]
+    for n, line in enumerate(lines):
         block ^= line.lstrip(" >").startswith(("```", "~~~"))
         comment = "<!--" in line or comment
-        if f"withdrawn: {words}".lower() in " ".join(re.sub(r"[*`~'\"]", "", line).lower().split()):
-            found.clear()
-        elif not block and not comment and (m := re.match(r"\| (D\d+) \|", line)) and line == row_of_approval(words, m[1]):
-            found.add(m[1])
+        if not block and not comment and (m := FORM.fullmatch(line)):
+            found.append(Approval(m[1], m[2], n, "" if used.count(m[1]) == 1 else "another row with the same number"))
         comment = comment and "-->" not in line
-    return {n for n in found if numbers.count(n) == 1}
+    above = [sorted({a.words for a in found if a.line < n}, key=lambda w: (-len(w), w)) for n in range(len(lines))]  # so no later row changes what a line means
+    for a in found:
+        if not a.taken_back and (later := next((x for n, x in enumerate(lines) if n > a.line and x.strip() and takes_back(x, a.number, a.words, above[n])), None)):
+            a.taken_back = f"the later row {m[1]}" if (m := re.match(r"\W*(D\d+)\W*\|", later)) else "a later line"
+    return found
+
+
+def decisions(root: Path = ROOT) -> list[Approval]:
+    """The approvals in the committed DECISIONS.md. One that the file on disk takes back or no longer has is taken back already."""
+    file = root / "DECISIONS.md"
+    on_disk = {(a.number, a.words): a.taken_back for a in approvals(file.read_text() if file.exists() else "")}
+    found = approvals(committed("DECISIONS.md", root) or "")
+    for a in found:
+        a.taken_back = a.taken_back or on_disk.get((a.number, a.words), "the file on disk, which no longer has this row,")
+    return found
+
+
+def standing(words: str, root: Path = ROOT) -> set[str]:
+    """The numbers of the committed decisions that approve exactly `words` and that no later row takes back."""
+    return {a.number for a in decisions(root) if a.words == words and not a.taken_back}
+
+
+def taken_back(decision: str | None, words: str, root: Path = ROOT) -> str | None:
+    """What to ask the owner, if this approval was given and then taken back or put in doubt."""
+    for a in decisions(root):
+        if (a.number, a.words) == (decision, words) and a.taken_back:
+            return (f"{a.number} approved '{a.words}', but {a.taken_back} takes it back or can be read that way. "
+                    f"It counts again only with a new committed row in exactly this form: {row_of_approval(words)}")
+    return None
 
 
 def approved(decision: str | None, words: str, root: Path = ROOT) -> bool:
@@ -143,13 +252,14 @@ def temperature_test() -> bool:
 def read_rollouts(folder: Path, items: list[dict], adapter: str, long: set[str]) -> tuple[dict, str]:
     """{prompt: (family, gold ID, [8 completions])} without the prompts in `long`, and the hash of the file. Labels come from the frozen
     pool, not from the file. The long prompts may be missing from the file only if run_eval.py was told to leave them out."""
-    from run_eval import CAP
+    from run_eval import CAP, SEED
 
     cfg, body = json.loads((folder / "config.json").read_text()), (folder / "grpo-train.jsonl").read_bytes()
     got = {k: cfg.get(k) for k in ("system", "samples", "sampling", "cap", "limit", "prompt_tokens_max", "prompt_tokens_min")}
+    got["sampling_seed"] = cfg.get("sampling_seed", SEED)  # run_eval.py names it only if it is not its usual one
     filtered = got["prompt_tokens_max"] is not None
     want = {"system": "adapter", "samples": SAMPLES, "sampling": open_pools.GRPO_SAMPLING, "cap": CAP, "limit": None,
-            "prompt_tokens_max": MAX_PROMPT if filtered else None, "prompt_tokens_min": None}
+            "prompt_tokens_max": MAX_PROMPT if filtered else None, "prompt_tokens_min": None, "sampling_seed": PRUNING_SEED}
     if got != want:
         raise SystemExit(f"ABORT: the rollouts were made with other settings: { {k: got[k] for k in want if got[k] != want[k]} }")
     if cfg["adapter"]["adapter_sha256"] != adapter:
@@ -299,6 +409,10 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--freeze", metavar="DECISION")
     p.add_argument("--model-a", metavar="DECISION")
     a = p.parse_args(argv)
+    asked = [(a.freeze, GO_FREEZE), *((a.model_a, f"Model A is {m.name}") for m in sorted((ROOT / "outputs/m6/sft").glob("*_42")))]
+    if reason := next(filter(None, (taken_back(decision, words, ROOT) for decision, words in asked)), None):
+        print(f"STOP AND ASK: {reason}")
+        return 3
     if a.freeze and not approved(a.freeze, GO_FREEZE, ROOT):
         print(f"ABORT: --freeze needs a committed row of DECISIONS.md in exactly this form: {row_of_approval(GO_FREEZE)}")
         return 1
@@ -329,7 +443,7 @@ def main(argv: list[str] | None = None) -> int:
     if a.freeze:
         ids = set(found["ids"])
         source = {"model_a": folder, "model_a_decision": a.model_a or "D87", "adapter_sha256": adapter, "rollouts_sha256": digest, "samples": SAMPLES,
-                  "sampling": open_pools.GRPO_SAMPLING, "texts_sha256": text_hash([i for i in items if i["id"] in ids]), "prompts": len(items), "too_long": len(long)}
+                  "sampling": open_pools.GRPO_SAMPLING, "sampling_seed": PRUNING_SEED, "texts_sha256": text_hash([i for i in items if i["id"] in ids]), "prompts": len(items), "too_long": len(long)}
         freeze(found, source, a.freeze, ROOT)
         print(f"FROZEN: {POOL}, {CONTROL} and {MANIFEST}. Commit the manifest; training refuses to start without it")
     return 0

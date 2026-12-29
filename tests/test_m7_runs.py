@@ -6,6 +6,7 @@ from types import SimpleNamespace
 
 import pytest
 import tiny_grpo as tiny
+import tiny_plan as plan
 import tiny_world
 
 G, P, V, X = tiny_world.G, tiny_world.P, tiny_world.V, tiny_world.X
@@ -49,7 +50,8 @@ def test_the_limits_of_the_resume_test(tmp_path, monkeypatch):
         for leg in ("straight", "repeat", "resumed"):
             assert call("smoke", leg, "--go", "D1") == 0
         folder = X.smoke_folder(P.load_manifest(root))
-        for noise, gap, wrong in ((0.06, 0.07, set()), (0.06, 0.17, set()), (0.06, 0.19, {WEIGHTS}), (0.02, 0.09, {WEIGHTS}), (0.3, 0.49, set()), (0.3, 0.55, {WEIGHTS, CLOSER}),
+        for noise, gap, wrong in ((0.0, 0.1, set()), (0.0, 0.101, {WEIGHTS}), (0.01, 0.04, set()), (0.02, 0.09, set()), (0.02, 0.11, {WEIGHTS}), (0.034, 0.101, set()),
+                                  (0.06, 0.07, set()), (0.06, 0.17, set()), (0.06, 0.19, {WEIGHTS}), (0.3, 0.49, set()), (0.3, 0.55, {WEIGHTS, CLOSER}),
                                   (0.34, 1.0, {WEIGHTS, CLOSER}), (0.5, 0.5, set()), (0.51, 0.1, {APART}), (0.9, 1.0, {WEIGHTS, CLOSER, APART})):
             monkeypatch.setattr(G, "adapter_distance", drift(noise, gap))
             found = G.resume_report(tmp_path / "start", *(folder / n for n in ("straight", "repeat", "resumed")), 2, 4)
@@ -72,7 +74,146 @@ def test_an_engine_that_keeps_the_old_weights_or_is_far_off_does_not_pass(tmp_pa
         base = X.smoke_folder(P.load_manifest(root)) / "base"
         (base / "done").unlink()
         assert call("smoke", "base", "--go", "D1") == 3 and not (base / "done").exists()
-        assert "STOP AND ASK: step 1: the log-probabilities of the engine and of the trainer are 0.06" in capsys.readouterr().out
+        shown = capsys.readouterr().out
+        assert "STOP AND ASK: " in shown and "step 1: the log-probabilities of the engine and of the trainer are 0.06" in shown
+
+
+def decide(root, *rows: str) -> None:
+    with (root / "DECISIONS.md").open("a") as f:
+        f.writelines(r + "\n" for r in rows)
+    commit(root, "DECISIONS.md")
+
+
+def test_a_stop_blocks_the_gpu_checks_and_the_runs_until_a_row_names_the_run_and_the_step(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(X, "MIN_FORMAT", 0.5)
+    with tiny_world.world(tmp_path) as root:
+        def blocked(*commands) -> list[str]:
+            """Every one of these commands stops and asks, although nothing is wrong with the engine any more."""
+            for argv in commands:
+                code, shown = call(*argv), capsys.readouterr().out
+                assert code == 3 and shown.startswith("STOP AND ASK: "), (argv, code, shown)
+            return plan.wanted(shown)
+
+        def fails(*argv) -> list[str]:
+            monkeypatch.setattr(tiny.Engine, "offset", 0.06)
+            assert call(*argv) == 3
+            monkeypatch.setattr(tiny.Engine, "offset", 0.0)
+            return plan.wanted(capsys.readouterr().out)
+
+        # a leg of the GPU checks
+        first, others = ("smoke", "straight", "--go", "D1"), [("smoke", "base", "--go", "D1"), ("verdict",), ("seeds",)]
+        fails(*first)
+        words = blocked(first, *others)
+        assert len(words) == 1 and "log-probability" in words[0] and "straight" in words[0] and "step 1" in words[0]
+        decide(root, plan.approval("D11", words[0].replace("step 1", "step 2")), plan.approval("D12", words[0].replace("straight", "repeat")),
+               f"| D13 | not APPROVED: {words[0]} | Owner |")
+        assert blocked(first, *others) == words  # still for the same reason
+        decide(root, plan.approval("D14", words[0]))
+        for leg in ("beta0", *LEGS):
+            assert call("smoke", leg, "--go", "D1") == 0
+        assert call("verdict") == 0
+        shown, result = capsys.readouterr().out, json.loads((X.smoke_folder(P.load_manifest(root)) / "result.json").read_text())
+        assert "GPU CHECKS PASSED" in shown and "straight" in shown.split("GPU CHECKS")[1] and "D14" in shown  # the result names the stop
+        assert [(s["step"], s["decision"]) for s in result["allowed_by_the_owner"]["stops"]] == [(1, "D14")]
+
+        # a run
+        assert call("seeds") == 0
+        commit(root, X.SEEDS)
+        train = ("train", "--arm", "Bp", "--seed", 42, "--go", "D2")
+        fails(*train)
+        everything = [(*train, "--resume"), train, first, ("verdict",), ("seeds",), ("devselect", "--model-a", "--go", "D2")]
+        words = blocked(*everything)
+        assert len(words) == 1 and "Bp_42" in words[0] and "step 1" in words[0]
+        assert V.main() == 3 and "STOP AND ASK: " in capsys.readouterr().out
+        decide(root, plan.approval("D15", words[0]))
+        again = fails(*train, "--resume")  # the same stop at the same step: the old row is used up
+        assert len(again) == 1 and again != words and again == blocked(*everything)
+        decide(root, plan.approval("D16", again[0]))
+        assert call(*train, "--resume") == 0
+        assert [r["step"] for r in G.read_jsonl(X.OUT / "runs/Bp_42/metrics.jsonl")] == [1, 2]
+        kept = G.read_jsonl(X.OUT / "stops.jsonl")
+        assert [s["step"] for s in kept] == [1, 1, 1] and all(s["metrics"]["library"][G.LOGP_GAP] > 0.05 for s in kept)  # the rows with the gap
+        capsys.readouterr()
+        decide(root, "| D17 | D15 is withdrawn | Owner |")
+        assert blocked(("devselect", "--arm", "Bp", "--seed", 42, "--go", "D2")) == words
+
+
+def test_a_kl_error_is_a_stop_and_not_a_crash(tmp_path, capsys, monkeypatch):
+    with tiny_world.world(tmp_path) as root:
+        def stops(*argv) -> str:
+            assert call(*argv) == 3
+            shown = capsys.readouterr().out
+            assert "STOP AND ASK: " in shown and "KL" in plan.wanted(shown)[0]
+            return plan.wanted(shown)[0]
+
+        base, beta0 = ("smoke", "base", "--go", "D1"), ("smoke", "beta0", "--go", "D1")
+        with monkeypatch.context() as m:
+            m.setattr(G, "scores_reference", lambda trainer, model: True)
+            words = stops(*base)
+        assert "base" in words and "step 1" in words and stops(*base) == words == stops(*beta0)  # it blocks the rest as well
+        decide(root, plan.approval("D11", words))
+        with monkeypatch.context() as m:
+            m.setattr(G, "beta_problems", lambda trainer: ["there is a reference model"])
+            words = stops(*beta0)
+        assert "beta0" in words and stops(*base) == words
+        decide(root, plan.approval("D12", words))
+        assert call(*base) == 0
+
+
+def test_a_run_goes_on_under_changed_conditions_only_with_the_owners_row(tmp_path, capsys, monkeypatch):
+    with tiny_world.world(tmp_path) as root, pytest.MonkeyPatch.context() as m:  # undone before the world undoes its own changes
+        m.setitem(G.COMMON, "steps", 4)
+        m.setitem(G.SETTINGS, "save_steps", 2)
+        tiny_world.write(root, X.SEEDS, json.dumps({"seeds": list(X.ALL_SEEDS[:5])}))
+        commit(root, X.SEEDS)
+        plan.pass_gpu_checks(root)
+        train, one, calls = ("train", "--arm", "Bp", "--seed", 42, "--go", "D2"), tiny.Engine.one, []
+
+        def crash(*a):
+            calls.append(1)
+            if len(calls) == 2 * 48 + 5:  # in step 3, after the checkpoint of step 2
+                raise MemoryError("made up")
+            return one(*a)
+
+        monkeypatch.setattr(tiny.Engine, "one", staticmethod(crash))
+        with pytest.raises(MemoryError):
+            call(*train)
+        before, versions = json.loads((X.OUT / "runs/Bp_42/config.json").read_text()), G.versions()
+        monkeypatch.setattr(G, "versions", lambda: versions | {"vllm": "0.0.0"})
+        capsys.readouterr()
+        assert call(*train, "--resume") == 3
+        words = plan.wanted(capsys.readouterr().out)
+        assert len(words) == 1 and "because <reason>" in words[0]
+        decide(root, plan.approval("D11", words[0].replace("<reason>", "the old engine fails with an error of the driver")))
+        assert call(*train, "--resume") == 1 and "GPU checks" in capsys.readouterr().out  # they are needed again
+        plan.pass_gpu_checks(root)
+        assert call(*train, "--resume") == 0
+        now = json.loads((X.OUT / "runs/Bp_42/config.json").read_text())
+        assert now["versions"]["vllm"] == "0.0.0" and [(e["versions"], e["until_step"]) for e in now["earlier"]] == [(before["versions"], 2)]
+        assert [(r["from_step"], r["step"]) for r in G.read_jsonl(X.OUT / "runs/Bp_42/runs.jsonl")] == [(2, 4)]
+        assert [r["step"] for r in G.read_jsonl(X.OUT / "runs/Bp_42/metrics.jsonl")] == [1, 2, 3, 4]
+        capsys.readouterr()
+        decide(root, "| D12 | D11 is withdrawn | Owner |")  # the finished run is still partly from the old conditions
+        assert call("devselect", "--arm", "Bp", "--seed", 42, "--go", "D2") == 3 and plan.wanted(capsys.readouterr().out) == words
+
+
+def test_a_half_finished_run_is_never_continued_with_other_prompts(tmp_path, monkeypatch):
+    cfg = G.run_config("C", 42, 6, ["a", "b"], {"prompts": "x"}) | {"code": "old", "overrides": {}}
+    G.open_run(tmp_path / "C_42", cfg, False)
+    with pytest.raises(SystemExit, match="no run with this configuration"):
+        G.open_run(tmp_path / "C_42", cfg | {"code": "new"}, True)  # without the owner's row not even with other code
+    for other in (G.run_config("C", 42, 6, ["b", "a"], {"prompts": "x"}), G.run_config("C", 42, 6, ["a", "b"], {"prompts": "y"})):
+        with pytest.raises(G.StopAndAsk, match="cannot be continued"):
+            G.open_run(tmp_path / "C_42", other | {"code": "new", "overrides": {}}, True, changed=True)
+    assert json.loads((tmp_path / "C_42/config.json").read_text())["code"] == "old"
+    G.open_run(tmp_path / "C_42", cfg | {"code": "new"}, True, changed=True)
+    assert json.loads((tmp_path / "C_42/config.json").read_text())["earlier"] == []  # no checkpoint: it starts again from step 0
+    for step, code in ((25, "newer"), (50, "newest")):
+        for name in G.CHECKPOINT_FILES:
+            tiny_world.write(tmp_path, f"C_42/checkpoints/checkpoint-{step}/{name}", "")
+        G.open_run(tmp_path / "C_42", cfg | {"code": code}, True, changed=True)
+    now = json.loads((tmp_path / "C_42/config.json").read_text())
+    assert now["code"] == "newest" and [(e["code"], e["until_step"]) for e in now["earlier"]] == [("new", 25), ("newer", 50)]
 
 
 # The tests below run in this order and share one world: each step needs what the one before it left behind.
@@ -82,6 +223,13 @@ def test_1_nothing_starts_without_a_decision_committed_code_or_with_foreign_swit
     leg, one = ["smoke", "straight", "--go"], ["train", "--arm", "C", "--seed", 42, "--go"]
     for argv in (leg[:-1], [*leg, "D2"], one[:-1], [*one, "D1"]):  # D1 is for the GPU checks, D2 for the runs
         assert call(*argv) == 1 and "committed owner decision" in capsys.readouterr().out
+    log = (world / "DECISIONS.md").read_text()
+    (world / "DECISIONS.md").write_text(log + "| D9 | D1 and D2 are withdrawn | Owner |\n")
+    commit(world, "DECISIONS.md")
+    for argv in ([*leg, "D1"], [*one, "D2"], ["devselect", "--model-a", "--go", "D2"]):
+        assert call(*argv) == 3 and "STOP AND ASK: " in (shown := capsys.readouterr().out) and "D9" in shown and plan.wanted(shown)
+    (world / "DECISIONS.md").write_text(log)
+    commit(world, "DECISIONS.md")
     committed = (world / "scripts/run_eval.py").read_text()
     for name in ("m7_pool.py", "open_pools.py", "m4_counts.py", "run_eval.py"):
         (world / "scripts" / name).write_text("not committed")
@@ -176,6 +324,12 @@ def test_2_the_gpu_checks_pass_and_can_fail(world, capsys, monkeypatch):
     state = (folder / ends.format(2) / "rng_state.pth").read_bytes()
     assert failed(ends.format(4) + "/rng_state.pth", lambda _: state) == {resume, "same random state at the end"}
 
+    file = folder / beta
+    body = file.read_text()
+    for change in (('"same_with_beta_0": true', '"same_with_beta_0": false'), ('"C": []', '"C": ["there is a reference model"]')):
+        file.write_text(body.replace(*change, 1))
+        assert call("verdict") == 3 and "STOP AND ASK: " in (shown := capsys.readouterr().out) and "KL" in shown  # not a failure like any other
+        file.write_text(body)
     with monkeypatch.context() as m:
         m.setattr(G, "adapter_distance", drift(0.51, 0.1))
         assert call("verdict") == 3 and "STOP AND ASK: two equal runs drift 51%" in capsys.readouterr().out

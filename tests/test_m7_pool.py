@@ -98,11 +98,117 @@ def test_only_the_fixed_form_is_an_approval(repo, case):
     assert P.approved("D5", P.GO_FREEZE, repo) is False
 
 
+def test_the_words_of_every_script_are_known_to_the_rule_on_withdrawals():
+    import m7_grpo as X
+
+    forms = [P.GO_FREEZE, "Model A is v24_42", X.GO_SMOKE, X.GO_TRAIN, X.GO_ON.format("C_42"), X.GO_ON_STOP.format("KL", "GPU check beta0", 0),
+             X.GO_ON_STOP.format("log-probability", "C_42", 3) + ", time 2", X.GO_ON_CHANGED.format("0" * 12, "1" * 12).removesuffix(", because ")]
+    assert all(P.SCOPES.fullmatch(P.plain(words)) for words in forms)
+
+
 def test_an_approval_stands_until_its_own_scope_is_withdrawn_and_can_be_given_again(repo):
-    decide(repo, approval("D5", GO), "| D6 | WITHDRAWN: something else | Owner |")
-    assert P.approved("D5", GO, repo) and P.approved("D1", GO, repo)
+    decide(repo, approval("D4", OTHER), approval("D5", GO), f"| D6 | WITHDRAWN: {OTHER} | Owner |")
+    assert P.approved("D5", GO, repo) and P.approved("D1", GO, repo) and not P.approved("D4", OTHER, repo)
     decide(repo, f"| D7 | WITHDRAWN: {GO} | Owner |", approval("D8", GO))
     assert [P.approved(d, GO, repo) for d in ("D1", "D5", "D7", "D8")] == [False, False, False, True]
+
+
+OTHER = "go for the made-up test and its two repeats"
+TAKEN_BACK = {  # what a row after D5 can say
+    "by its number": "| D6 | D5 is withdrawn, no runs | Owner |",
+    "by its number behind the word": "| D6 | WITHDRAWN: D5 | Owner |",
+    "in small letters": "| D6 | d5 withdrawn | owner |",
+    "in the form of the longer rows": "| D6 | **The approval in D5 is withdrawn, 2026-12-30** (owner). The pool stays as it is. | The prompts have changed. |",
+    "the word in another sentence": "| D6 | This is about D5. It is revoked. | Owner |",
+    "by its words": f"| D6 | I take back: {GO} | Owner |",
+    "by its words in a sentence": f"| D6 | The approval to {GO} is cancelled | Owner |",
+    "no longer": "| D6 | D5 no longer holds | Owner |",
+    "not any more": "| D6 | D5 does not count any more | Owner |",
+    "on hold": "| D6 | D5 is on hold | Owner |",
+    "a plain no": "| D6 | Do not use D5 | Owner |",
+    "wait": "| D6 | Wait with D5 until January | Owner |",
+    "stop": "| D6 | Stop everything under D5 | Owner |",
+    "a clause in between": "| D6 | D5, which I gave yesterday, is not to be used | Owner |",
+    "replaced, in a list": "| D6 | " + "The figures of the second run are in the report of the reviewer, who read them twice; " * 2 + "this replaces D1, D4 and D5 | Owner |",
+    "a range": "| D7 | D4 to D6 are withdrawn | Owner |",
+    "a range with a dash": "| D7 | WITHDRAWN: D3–D6 | Owner |",
+    "all of them": "| D6 | All approvals are withdrawn | Owner |",
+    "another one and every later one": "| D6 | D1 and every later approval are withdrawn | Owner |",
+    "another one and this one in other words": "| D6 | D1 and the freeze of the pool are withdrawn | Owner |",
+    "unclear: which approval?": "| D6 | My approval is withdrawn | Owner |",
+    "unclear: other words": "| D6 | WITHDRAWN: the freeze of the prompts | Owner |",
+    "unclear: the row above": "| D6 | The go in the row above is no longer valid | Owner |",
+    "written down by Claude": "| D6 | The owner withdrew D5 today | Claude |",
+    "outside the table": "D5 is withdrawn.",
+    "an approval of the withdrawal": "| D6 | APPROVED: the withdrawal of D5 | Owner |",
+    "an approval of a withdrawal without a number": "| D6 | APPROVED: withdraw the freeze | Owner |",
+}
+STANDS = {
+    "another approval, by its number": "| D6 | D4 is withdrawn | Owner |",
+    "another approval, by its words": f"| D6 | WITHDRAWN: {OTHER} | Owner |",
+    "two others": "| D6 | D1 and D4 are withdrawn | Owner |",
+    "a longer number": "| D6 | D55 is withdrawn | Owner |",
+    "it was used": "| D6 | The pool was frozen as approved in D5 | Owner |",
+    "a report that names it": "| D6 | **Checked with D5.** The clustered version is not allowed and B'' does not run | Claude, on the rules of D90 |",
+    "a long report that names it": "| D6 | **GPU checks passed, 2026-12-30** (owner, D5). They took 58 minutes, as the plan of D5 expects, and the two equal runs did not drift apart "
+                                   "by more than 4%, so the limit of the resume test was the lower one, 10%. | Owner |",
+    "a decision of the owner on something else": "| D6 | The limit of 95% does not hold for C1 | Owner |",
+    "a refusal to go on after a stop": "| D6 | NOT APPROVED: go on with M7 after the log-probability stop in C_42 at step 3 | Owner |",
+    "a refusal to go on after a stop in a GPU check": "| D6 | Not approved: go on with M7 after the KL stop in GPU check beta0 at step 0, time 2 | Owner |",
+    "a refusal to go on under changed conditions": "| D6 | NOT APPROVED: go on with M7 with changed conditions 0123456789ab to ba9876543210, because the engine is newer | Owner |",
+    "a refusal to go on with weights that are not finite": "| D6 | not approved: go on with M7 after weights that are not finite in R_42 | Owner |",
+    "a refusal of the runs": "| D6 | NOT APPROVED: go for the M7 GRPO runs | Owner |",
+    "a refusal of the GPU checks": "| D6 | NOT APPROVED: go for the M7 smoke test and timing run | Owner |",
+    "another Model A withdrawn": "| D6 | WITHDRAWN: Model A is quote_42 | Owner |",
+    "one more approval": approval("D6", "go on with M7 after weights that are not finite in C_42"),
+    "one more approval, with a reason": approval("D6", "go on with M7 with changed conditions 0123456789ab to ba9876543210, because the old engine is no longer valid and was withdrawn"),
+    "the same approval once more": approval("D6", GO),
+}
+
+
+@pytest.mark.parametrize("case", TAKEN_BACK)
+def test_a_later_row_that_takes_an_approval_back_cancels_it_also_when_it_is_unclear(repo, case):
+    decide(repo, approval("D4", OTHER), approval("D5", GO))
+    assert P.approved("D5", GO, repo)
+    decide(repo, TAKEN_BACK[case])
+    assert not P.approved("D5", GO, repo)
+    decide(repo, approval("D8", GO))
+    assert P.approved("D8", GO, repo) and not P.approved("D5", GO, repo)  # a new row counts, the old one does not come back
+
+
+@pytest.mark.parametrize("case", STANDS)
+def test_a_row_about_something_else_cancels_nothing(repo, case):
+    decide(repo, "| D2 | WITHDRAWN: D5 | Owner |", approval("D4", OTHER), approval("D5", GO), STANDS[case])  # an earlier row cannot take it back
+    assert P.approved("D5", GO, repo)
+
+
+def test_an_approval_that_was_cancelled_does_not_come_back_because_of_a_later_row(repo):
+    decide(repo, approval("D5", GO), "| D6 | WITHDRAWN: the made-up plan | Owner |")
+    assert not P.approved("D5", GO, repo)  # unclear
+    decide(repo, approval("D7", "the made-up plan"))  # now these words are an approval of their own
+    assert not P.approved("D5", GO, repo)
+
+
+def test_a_withdrawal_that_is_written_but_not_committed_counts_already(repo):
+    with (repo / "DECISIONS.md").open("a") as f:
+        f.write("| D6 | D1 is withdrawn | Owner |\n")
+    assert not P.approved("D1", GO, repo)
+
+
+def test_the_pool_script_stops_and_asks_if_an_approval_was_taken_back(repo, monkeypatch, capsys):
+    monkeypatch.setattr(P, "ROOT", repo)
+    sft_model(repo, "v24_42")
+    decide(repo, approval("D5", "Model A is v24_42"), "| D6 | D1 is withdrawn | Owner |")
+    assert P.main(["prune", "--model-a", "D5", "--freeze", "D1"]) == 3
+    out = capsys.readouterr().out
+    assert out.startswith("STOP AND ASK: ") and "D1" in out and "D6" in out and P.row_of_approval(GO) in out
+    decide(repo, "| D1 | a second row with this number | Owner |")
+    assert P.main(["prune", "--freeze", "D1"]) == 3 and "D1" in capsys.readouterr().out
+    decide(repo, approval("D7", GO), "| D8 | I withdraw D5 | Owner |")
+    monkeypatch.setattr(P, "temperature_test", lambda: True)
+    assert P.main(["prune", "--model-a", "D5"]) == 3
+    out = capsys.readouterr().out
+    assert out.startswith("STOP AND ASK: ") and "D5" in out and "D8" in out and P.row_of_approval("Model A is v24_42") in out
 
 
 def decide(repo: Path, *rows: str) -> None:
@@ -131,8 +237,8 @@ def test_model_a_is_the_seed_42_model_of_a_clear_winner_or_the_one_that_the_owne
     for result in ({"winner": "quote", "clear": False}, {"winner": None, "clear": True}):
         choice.write_text(json.dumps(result))
         refused()
-    decide(repo, approval("D20", "Model A is v24_42"), "| D21 | APPROVED: Model A is v24_42 | Claude |", approval("D22", "Model A is quote_1337"),
-           "| D23 | not Model A is v24_42 but Model A is quote_42 | Owner |", "| D24 | the owner's go | Owner |")
+    decide(repo, "| D23 | not Model A is v24_42 but Model A is quote_42 | Owner |", "| D24 | the owner's go | Owner |",  # behind D20 it would take it back
+           approval("D20", "Model A is v24_42"), "| D21 | APPROVED: Model A is v24_42 | Claude |", approval("D22", "Model A is quote_1337"))
     v24 = ("outputs/m6/sft/v24_42/adapter", P.open_pools.sha(b"v24_42"))
     assert P.model_a("D20", repo) == v24
     for decision in ("D21", "D22", "D23", "D24", "D25"):  # not the owner's, another seed, two names, no name, no such decision
@@ -147,7 +253,7 @@ def test_model_a_is_the_seed_42_model_of_a_clear_winner_or_the_one_that_the_owne
 
 def test_rollouts_of_other_settings_models_or_prompts_are_refused(tmp_path):
     shared = P.open_pools.GRPO_SAMPLING
-    cfg = {"system": "adapter", "samples": 8, "sampling": shared, "cap": 4096, "limit": None, "adapter": {"adapter_sha256": "a"},
+    cfg = {"system": "adapter", "samples": 8, "sampling": shared, "sampling_seed": 1000, "cap": 4096, "limit": None, "adapter": {"adapter_sha256": "a"},
            "pool_ids_sha256": {"grpo-train": P.open_pools.id_hash(i["id"] for i in ITEMS)}}
     rows = [{"id": k, "mode": "sampled", "sample": n, "completion": c, "gold": "WRONG"} for k, v in rollouts().items() for n, c in enumerate(v[2])]
 
@@ -168,12 +274,21 @@ def test_rollouts_of_other_settings_models_or_prompts_are_refused(tmp_path):
     for change in ({"samples": 5}, {"cap": 1024}, {"limit": 100}, {"system": "b1"}, {"sampling": shared | {"temperature": 1.2}}, {"prompt_tokens_max": 1024}, {"prompt_tokens_min": 1536}):
         with pytest.raises(SystemExit, match="other settings"):
             read(cfg | change)
+    for change in ({"sampling_seed": 42}, {"sampling_seed": 1001}, {"sampling_seed": None}):
+        with pytest.raises(SystemExit, match="other settings.*sampling_seed"):  # D100: the pruning rollouts use 1000
+            read(cfg | change)
+    with pytest.raises(SystemExit, match="other settings.*sampling_seed.*42"):  # run_eval.py names its seed only if it is not 42
+        read({k: v for k, v in cfg.items() if k != "sampling_seed"})
     with pytest.raises(SystemExit, match="not from Model A"):
         read(cfg | {"adapter": {"adapter_sha256": "b"}})
     with pytest.raises(SystemExit, match="other prompts"):
         read(cfg | {"pool_ids_sha256": {"grpo-train": "x"}})
     with pytest.raises(SystemExit, match="8 answers"):
         read(rows=rows[1:])
+
+
+def test_the_seed_of_the_pruning_rollouts_is_the_one_that_their_runner_uses():
+    assert re.findall(r"--sampling-seed (\d+)", (ROOT / "scripts/m7_prune.sh").read_text()) == ["1000"]
 
 
 def test_the_whole_command_from_the_rollouts_to_the_frozen_pool(repo, monkeypatch, capsys):
@@ -186,7 +301,7 @@ def test_the_whole_command_from_the_rollouts_to_the_frozen_pool(repo, monkeypatc
     sft_model(repo, "quote_42")
     (repo / "outputs/m6/choice_result.json").write_text('{"winner": "quote", "clear": false}')
     decide(repo, approval("D20", "Model A is quote_42"))
-    cfg = {"system": "adapter", "samples": 8, "sampling": P.open_pools.GRPO_SAMPLING, "cap": 4096, "limit": None, "prompt_tokens_max": 1536,
+    cfg = {"system": "adapter", "samples": 8, "sampling": P.open_pools.GRPO_SAMPLING, "sampling_seed": 1000, "cap": 4096, "limit": None, "prompt_tokens_max": 1536,
            "adapter": {"adapter_sha256": P.open_pools.sha(b"quote_42")}, "pool_ids_sha256": {"grpo-train": P.open_pools.id_hash(i["id"] for i in ITEMS)}}
     (repo / "prune").mkdir()
     (repo / "prune/config.json").write_text(json.dumps(cfg))
@@ -224,7 +339,7 @@ def test_the_whole_command_from_the_rollouts_to_the_frozen_pool(repo, monkeypatc
     assert P.main([*check, "--freeze", "D1"]) == 0 and all(f.exists() for f in files)
     source = json.loads(files[2].read_text())["source"]
     assert (source["model_a"], source["model_a_decision"], source["too_long"]) == ("outputs/m6/sft/quote_42/adapter", "D20", 1)
-    assert source["sampling"] == P.open_pools.GRPO_SAMPLING
+    assert source["sampling"] == P.open_pools.GRPO_SAMPLING and source["sampling_seed"] == 1000
     git(repo, "add", P.MANIFEST)
     git(repo, "commit", "-qm", "freeze")
     assert "p007" not in {i["id"] for i in P.load(tiny.GRAPHS, repo)[0]}

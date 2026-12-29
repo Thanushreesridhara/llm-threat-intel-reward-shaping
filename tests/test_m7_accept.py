@@ -194,9 +194,24 @@ def test_every_model_answers_the_dev_accept_items_once_and_only_the_verdict_is_s
     assert verdict == [*(f"{G.LABELS.get(n.split('_')[0], n.split('_')[0])} {n.split('_')[1]}: valid format 100.00%" + ", reported only" * (n == "C1_42") for n in RUNS),
                        "B': not clearly worse than Model A", "C: not clearly worse than Model A", "GO to M10"]
     saved = json.loads((world / A.RESULT).read_text())
-    assert set(saved) == {"go", "valid_format", "clearly_worse", "rule_sha256"} and saved["go"] is True
+    assert set(saved) == {"go", "valid_format", "clearly_worse", "rule_sha256", "allowed_by_the_owner"} and saved["go"] is True
+    assert saved["allowed_by_the_owner"] == {"changed_conditions": [], "stops": [], "not_finite": []}
     assert A.main(["--go", "D2"]) == 1 and "already" in capsys.readouterr().out  # one check
     assert A.main(["--go", "D2", "--answer", "C_42"]) == 1 and len(LLM.asked) == 11
+
+
+def test_the_result_lists_every_change_and_every_stop_that_the_owner_has_let_pass(world, capsys):
+    config = world / "outputs/m7/runs/Bp_42/config.json"
+    config.write_text(json.dumps(json.loads(config.read_text()) | {"versions": {"vllm": "0.0.0"}}))
+    plan.stop(world, "runs/C1_42", 940)
+    for number in ("D7", "D8"):
+        assert A.main(["--go", "D2"]) == 3 and not LLM.asked and not (world / A.RESULT).exists()
+        decide(world, plan.approval(number, plan.wanted(capsys.readouterr().out)[0].replace("<reason>", "the driver needs a newer engine")))
+    assert A.main(["--go", "D2"]) == 0
+    after = capsys.readouterr().out.split("GO to M10")[1]
+    assert "Bp_42" in after and "packages" in after and "the driver needs a newer engine" in after and "C1_42, step 940" in after
+    found = json.loads((world / A.RESULT).read_text())["allowed_by_the_owner"]
+    assert [c["runs"] for c in found["changed_conditions"]] == [["Bp_42"]] and [s["run"] for s in found["stops"]] == ["C1_42"]
 
 
 def test_a_worse_arm_a_broken_format_or_weights_that_are_not_finite_are_a_no_go(world, capsys):
@@ -248,7 +263,7 @@ def test_started_by_hand_it_has_the_checks_of_the_runner(world, capsys, monkeypa
     refused(3, "STOP AND ASK: no arm has moved")
     (world / "outputs/m7/moved.json").write_text('{"moved": {"C": true}}')
     decide(world, f"| D9 | WITHDRAWN: {X.GO_TRAIN} | Owner |")
-    refused(1, "committed owner decision")
+    refused(3, "STOP AND ASK: ")
 
 
 def test_dev_accept_stays_closed_before_the_end_and_without_a_decision(world, capsys, monkeypatch):

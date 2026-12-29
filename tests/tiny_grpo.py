@@ -75,6 +75,16 @@ def items(n: int) -> list[dict]:
              "prompt": f"{family[i % 2]} text w{i % 40} w{i // 40}"} for i in range(n)]
 
 
+def ignore_the_clock(monkeypatch) -> None:
+    """The Trainer deletes old checkpoints by the time of their files. The clock of a WSL machine can jump back by more
+    than a second, and in a run that takes one second the newest checkpoint then looks like the oldest. Here the steps
+    count. In a real run there are minutes between two checkpoints."""
+    from transformers import trainer
+
+    rotate = trainer.rotate_checkpoints
+    monkeypatch.setattr(trainer, "rotate_checkpoints", lambda *a, **k: rotate(*a, **k | {"use_mtime": False}))
+
+
 def answer(ident: str, words: str = "because it says so") -> str:
     return f"<think> {words} </think> <answer> {ident} </answer>"
 

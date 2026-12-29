@@ -94,7 +94,8 @@ def test_it_prints_moved_or_not_moved_and_nothing_else(repo, capsys):
     assert V.main() == 0
     assert capsys.readouterr().out == "B': not moved\nC: moved\nR: not moved\n"
     saved = json.loads((repo / "outputs/m7/moved.json").read_text())
-    assert saved["moved"] == {"Bp": False, "C": True, "R": False} and set(saved) == {"moved", "rule_sha256"}
+    assert saved["moved"] == {"Bp": False, "C": True, "R": False} and set(saved) == {"moved", "rule_sha256", "allowed_by_the_owner"}
+    assert saved["allowed_by_the_owner"] == {"changed_conditions": [], "stops": [], "not_finite": []}  # nothing so far
     assert V.main() == 1 and "already" in capsys.readouterr().out  # one check
 
 
@@ -104,6 +105,26 @@ def test_it_stops_only_if_no_arm_has_moved(repo, capsys):
     assert V.main() == 3
     lines = capsys.readouterr().out.splitlines()
     assert lines == ["B': not moved", "C: not moved", "R: not moved", "STOP AND ASK: no arm has moved from Model A"]
+
+
+def test_it_lists_every_change_and_every_stop_that_the_owner_has_let_pass(repo, capsys):
+    config = repo / "outputs/m7/runs/R_42/config.json"
+    config.write_text(json.dumps(json.loads(config.read_text()) | {"code": "older"}))
+    plan.stop(repo, "runs/C_42", 7)
+    rows, shown = [], ""
+    for number in ("D7", "D8"):
+        assert V.main() == 3 and not (repo / "outputs/m7/moved.json").exists()
+        shown = capsys.readouterr().out
+        rows.append(plan.approval(number, plan.wanted(shown)[0].replace("<reason>", "the code for the resume was corrected")))
+        commit(repo, "DECISIONS.md", "".join(r + "\n" for r in rows))
+    assert V.main() == 0
+    lines = capsys.readouterr().out.splitlines()
+    assert lines[:3] == ["B': not moved", "C: moved", "R: not moved"] and len(lines) == 5
+    assert any("R_42" in x and "the code for the resume was corrected" in x for x in lines[3:]) and any("C_42, step 7" in x for x in lines[3:])
+    found = json.loads((repo / "outputs/m7/moved.json").read_text())["allowed_by_the_owner"]
+    assert [(c["reason"], c["runs"], c["what"]) for c in found["changed_conditions"]] == [("the code for the resume was corrected", ["R_42"], ["training code"])]
+    assert [(s["run"], s["step"], s["kind"]) for s in found["stops"]] == [("C_42", 7, "log-probability")] and found["not_finite"] == []
+    assert {found["stops"][0]["decision"], found["changed_conditions"][0]["decision"]} == {"D7", "D8"}
 
 
 def commit(repo: Path, name: str, text: str) -> None:
@@ -121,7 +142,8 @@ def test_weights_that_are_not_finite_stop_the_check_and_never_count_as_moved(rep
     assert V.main() == 3
     out = capsys.readouterr().out
     assert "C: not moved (its weights are not finite numbers" in out and "STOP AND ASK: no arm has moved" in out
-    assert json.loads((repo / "outputs/m7/moved.json").read_text())["moved"] == {"Bp": False, "C": False, "R": False}
+    saved = json.loads((repo / "outputs/m7/moved.json").read_text())
+    assert saved["moved"] == {"Bp": False, "C": False, "R": False} and saved["allowed_by_the_owner"]["not_finite"] == [{"run": "C_42", "decision": "D7"}]
 
 
 def test_started_by_hand_it_has_the_checks_of_the_runner(repo, capsys):

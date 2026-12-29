@@ -67,7 +67,7 @@ def world(root: Path, shallow: float = 0.99):
     ontology.reset_missing_gold()  # it counts for the whole process, so also what other test files left behind
     git(root, "init", "-q")
     write(root, "scripts/run_eval.py", EVALUATION)
-    write(root, "DECISIONS.md", f"| D1 | APPROVED: {X.GO_SMOKE} | Owner |\n| D2 | APPROVED: {X.GO_TRAIN} | Owner |\n")
+    write(root, "DECISIONS.md", f"| D0 | APPROVED: {P.GO_FREEZE} | Owner |\n| D1 | APPROVED: {X.GO_SMOKE} | Owner |\n| D2 | APPROVED: {X.GO_TRAIN} | Owner |\n")
     write(root, V.RULE, "rule")
     folder = root / "outputs/m6/sft/quote_42/adapter"
     tiny.model().save_pretrained(str(folder))
@@ -99,5 +99,6 @@ def world(root: Path, shallow: float = 0.99):
         m.setattr(G, "grpo_arguments", lambda out, cfg, **k: arguments(out, cfg, **{**cpu, **k}))
         m.setitem(G.COMMON, "steps", 2)
         m.setattr(generation, "LLM", tiny.Engine)
+        tiny.ignore_the_clock(m)
         m.setattr(torch.cuda, "reset_peak_memory_stats", lambda: None)
         yield root

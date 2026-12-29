@@ -2,6 +2,7 @@
 """What the scripts of M7 look for before they start a step, for tests in a scratch repository without a GPU and without the trainer."""
 
 import json
+import re
 import sys
 from pathlib import Path
 
@@ -41,3 +42,17 @@ def pass_gpu_checks(root: Path) -> Path:
     file.parent.mkdir(parents=True, exist_ok=True)
     file.write_text('{"passed": true}')
     return file
+
+
+def stop(root: Path, run: str, step: int, kind: str = "log-probability") -> None:
+    """A stop as the trainer saves it (tests/test_m7_grpo.py), in the file of all stops."""
+    file = root / "outputs/m7/stops.jsonl"
+    file.parent.mkdir(parents=True, exist_ok=True)
+    row = {"run": run, "kind": kind, "step": step, "why": f"made up {kind}", "clock": 1.0, "metrics": {"step": step}}
+    with file.open("a") as f:
+        f.write(json.dumps(row) + "\n")
+
+
+def wanted(shown: str) -> list[str]:
+    """What the owner would have to approve, from the rows that a script asks for."""
+    return list(dict.fromkeys(re.findall(r"\| Dnn \| APPROVED: (.+?) \| Owner \|", shown)))

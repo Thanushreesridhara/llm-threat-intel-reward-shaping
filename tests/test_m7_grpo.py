@@ -41,6 +41,7 @@ def engine(monkeypatch):
     import trl.generation.vllm_generation as generation
 
     monkeypatch.setattr(generation, "LLM", tiny.Engine)
+    tiny.ignore_the_clock(monkeypatch)
 
 
 def set_up(out: Path, resume=False, steps=6, arm="C", trained=True, **k):
@@ -73,6 +74,7 @@ def straight(tmp_path_factory):
 
     with pytest.MonkeyPatch.context() as m:
         m.setattr(generation, "LLM", tiny.Engine)
+        tiny.ignore_the_clock(m)
         out = tmp_path_factory.mktemp("straight") / "run"
         run(out)
         return out
@@ -332,6 +334,32 @@ def test_a_run_stops_before_it_saves_if_engine_and_trainer_are_too_far_apart(tmp
         assert G.last_checkpoint(tmp_path / "x").name == "checkpoint-2" and len(log(tmp_path / "x")) == 3
 
 
+def test_a_stop_is_saved_with_the_whole_row_of_the_log_and_outlives_the_resume(tmp_path, monkeypatch):
+    monkeypatch.setattr(tiny.Engine, "offset", 0.06)
+    out = tmp_path / "x"
+    with pytest.raises(G.StopAndAsk):
+        run(out, steps=2)
+    row = G.read_jsonl(out / "metrics.jsonl")[-1]
+    saved = G.read_jsonl(out / "stops.jsonl")
+    assert [(s["run"], s["kind"], s["step"]) for s in saved] == [("x", "log-probability", 1)]
+    assert saved[0]["metrics"] == row and row["library"][G.LOGP_GAP] == pytest.approx(0.06, abs=0.001)
+    with pytest.raises(G.StopAndAsk):  # the same again: both stops are kept
+        run(out, steps=2, resume=True)
+    monkeypatch.setattr(tiny.Engine, "offset", 0.0)
+    run(out, steps=2, resume=True)
+    assert [s["step"] for s in G.read_jsonl(out / "stops.jsonl")] == [1, 1] and len(log(out)) == 2
+    assert G.read_jsonl(out / "stops.jsonl")[0]["metrics"] == row  # in the log itself the step counts once
+
+
+def test_a_stop_is_saved_before_the_row_of_the_log_and_goes_to_the_file_that_the_caller_names(tmp_path, monkeypatch):
+    monkeypatch.setattr(tiny.Engine, "offset", 0.06)
+    trainer, _ = set_up(tmp_path / "runs/C_42", steps=1, stops=tmp_path / "stops.jsonl")
+    (tmp_path / "runs/C_42/metrics.jsonl").mkdir()  # the log cannot be written
+    with pytest.raises((G.StopAndAsk, IsADirectoryError)):
+        trainer.train()
+    assert [(s["run"], s["step"]) for s in G.read_jsonl(tmp_path / "stops.jsonl")] == [("runs/C_42", 1)]
+
+
 def test_an_answer_for_another_prompt_or_a_16_bit_adapter_is_refused(tmp_path, monkeypatch):
     one = tiny.Engine.one
     monkeypatch.setattr(tiny.Engine, "one", staticmethod(lambda p, s, w: one([*p[:-1], 9], s, w)))
@@ -350,8 +378,9 @@ def test_beta_0_part_1_every_arm(tmp_path):
     for arm in ("Bp", "C", "Bpp", "C1", "C2"):  # R needs its file: tests/test_m7_pool.py
         trainer, _ = set_up(tmp_path / arm, arm=arm, trained=arm != "C1")
         assert G.beta_problems(trainer) == [] and trainer.beta == trainer.args.beta == 0
-    with pytest.raises(RuntimeError, match="beta is 0.02"):
+    with pytest.raises(G.StopAndAsk, match="beta is 0.02"):
         set_up(tmp_path / "on", beta=0.02)
+    assert [(s["kind"], s["step"]) for s in G.read_jsonl(tmp_path / "on/stops.jsonl")] == [("KL", 0)]
     trainer.model.add_adapter("ref", trainer.model.peft_config["default"])
     assert G.beta_problems(trainer) == ["there is a reference copy of the adapter"]
 
@@ -404,6 +433,9 @@ def test_beta_0_part_2_on_the_loss_of_unsloth(monkeypatch):
 def test_beta_0_part_3_a_reference_pass_or_a_kl_value_stops_a_run(tmp_path):
     trainer, _ = set_up(tmp_path / "x")
     trainer.beta = 0.02  # switched on behind the check of part 1
-    with pytest.raises(RuntimeError, match="although beta is 0"):
+    with pytest.raises(G.StopAndAsk, match="step 1: .* although beta is 0"):  # not a crash
         trainer.train()
     assert log(tmp_path / "x")[0]["kl"] > 0 and log(tmp_path / "x")[0]["reference_passes"] == 1
+    saved = G.read_jsonl(tmp_path / "x/stops.jsonl")
+    assert [(s["kind"], s["step"]) for s in saved] == [("KL", 1)] and saved[0]["metrics"]["kl"] > 0
+    assert G.last_checkpoint(tmp_path / "x") is None

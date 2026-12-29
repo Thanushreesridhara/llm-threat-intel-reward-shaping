@@ -251,7 +251,7 @@ def test_rollouts_for_information_are_refused_as_the_pruned_pool(engine, monkeyp
     (adapter / "adapter_model.safetensors").write_bytes(b"weights")
     (adapter / "adapter_config.json").write_text(json.dumps({"r": 16}))
     digest = E.adapter_info(adapter)["adapter_sha256"]
-    common = ["--system", "adapter", "--adapter", adapter, "--training-sampling"]
+    common = ["--system", "adapter", "--adapter", adapter, "--training-sampling", "--sampling-seed", 1000]  # D100
     assert not run(monkeypatch, *common, "--out", tmp_path / "real")
     assert not run(monkeypatch, *common, "--information-only", "--out", tmp_path / "info")
     prompts, _ = m7_pool.read_rollouts(tmp_path / "real", ITEMS, digest, set())

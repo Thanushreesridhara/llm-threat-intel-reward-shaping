@@ -8,7 +8,8 @@ Rule: docs/m7_accept_rule.md.
 This is the only script that opens Dev-Accept. scripts/run_eval.py makes the answers, with the settings of every other evaluation.
 Shown, and written once to outputs/m7/accept.json: the share of valid formats of each final model, whether B' and C are clearly worse
 than Model A, and go or no-go. No accuracy, no difference and no interval is shown: they would give C minus B'.
-C1's share of valid formats is shown as well, but it cannot cause a no-go (D97).
+C1's share of valid formats is shown as well, but it cannot cause a no-go (D97). Every changed condition and every stop that the owner has
+let pass is listed.
 Exit code 0: go. 3: no-go, stop and ask. 1: refused or failed.
 """
 
@@ -154,8 +155,10 @@ def main(argv: list[str] | None = None) -> int:
         print(f"DONE {name}", flush=True)
     result = judge({name: right_and_valid(name, model, ids) for name, model in all_models.items()}, seeds)
     rule = hashlib.sha256((ROOT / RULE).read_bytes()).hexdigest()
-    (ROOT / RESULT).write_text(json.dumps(result | {"rule_sha256": rule}, indent=1) + "\n")
+    allowed = X.let_pass(P.load_manifest(ROOT))
+    (ROOT / RESULT).write_text(json.dumps(result | {"rule_sha256": rule, "allowed_by_the_owner": allowed}, indent=1) + "\n")
     show(result)
+    X.show_let_pass(allowed)
     return 0 if result["go"] else 3
 
 

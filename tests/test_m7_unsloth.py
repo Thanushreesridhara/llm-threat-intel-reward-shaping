@@ -33,7 +33,7 @@ def test_the_trainer_works_on_unsloths_version(tmp_path):
     assert len(good["now"]) == len(stale["now"]) == 48 and good["not_scored"] == stale["not_scored"] == 0
     assert good["followed"] > 0.8 and good["gap_now"] < good["gap_start"]
     assert stale["followed"] < 0.2 and stale["gap_now"] > stale["gap_start"]
-    assert "although beta is 0" in found["beta_on"]
+    assert "although beta is 0" in found["beta_on"] and found["saved_stops"] == [["beta", "KL", 1]]
     assert "float16, not in bf16" in found["float16"]
 
 
@@ -74,7 +74,7 @@ def main():
     def failure(trainer):
         try:
             trainer.train()
-        except RuntimeError as e:
+        except (RuntimeError, G.StopAndAsk) as e:
             return str(e)
 
     def gradient(model, loss):
@@ -141,6 +141,7 @@ def main():
                                                                              Path("resumed") / last) == 0,
         "loaded_exactly": resumed.loaded_exactly, "part_1": part_1, "probe": probe.found, "beta_on": failure(beta_on),
         "engine": engine,
+        "saved_stops": [[s["run"], s["kind"], s["step"]] for s in G.read_jsonl(Path("beta/stops.jsonl"))],
         "float16": failure(float16)}))
 
 

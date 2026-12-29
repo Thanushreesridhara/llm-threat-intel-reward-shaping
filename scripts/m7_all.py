@@ -15,7 +15,8 @@ Every run is followed by its Dev-Select answers. What is done is read from the f
 of the computer, the same command goes on where things stand. A run that crashes is resumed from its last checkpoint, again and again as
 long as it gets on; if it crashes twice at the same point, this script stops. --smoke and --train are the numbers of the owner's
 decisions. They are handed to the steps: each step checks its own approval and its place in the order, and nothing here can skip that.
-A step that says STOP AND ASK is final, and so is a difference between the present conditions and those of the runs so far.
+A step that says STOP AND ASK is final, and so is a difference between the present conditions and those of the runs so far: started again,
+this script stops at once until the owner's row for it is committed. --status shows every stop, what is open and what the owner has let pass.
 While code is not committed or another job uses the GPU, this script waits. Killed on its own, it leaves the running step to finish and
 starts nothing more; to stop both, use the process group that it names in its first line: kill -- -NUMBER.
 Exit code 0: finished, or a planned stop. 3: stop and ask. 1: a step was refused or failed.
@@ -196,6 +197,11 @@ def lock_it(lock) -> bool:
 
 
 def status(states: list[tuple[str, bool]]) -> None:
+    manifest = P.load_manifest(ROOT)
+    for x in X.open_questions(manifest):
+        print(f"OPEN: {x}")
+    with contextlib.suppress(ValueError, KeyError, IndexError, TypeError):  # a file that cannot be read is an open question already
+        X.show_let_pass(X.let_pass(manifest))
     path = X.OUT / "m7_all.lock"
     with path.open() if path.exists() else contextlib.nullcontext() as lock:
         running = lock is not None and not lock_it(lock)
@@ -227,6 +233,7 @@ def main(argv: list[str] | None = None) -> int:
                 say(step.stop + ("" if step.code else f". {hours_left()}"))
                 return step.code
         say("M7 is finished; its result is in outputs/m7/accept.json. M10 needs its own decision")
+        X.show_let_pass(X.let_pass(P.load_manifest(ROOT)))
         return 0 if X.read_json(X.OUT / "accept.json")["go"] else ASK
 
 
