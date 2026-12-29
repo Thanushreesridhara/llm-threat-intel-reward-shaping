@@ -98,14 +98,6 @@ def test_only_the_fixed_form_is_an_approval(repo, case):
     assert P.approved("D5", P.GO_FREEZE, repo) is False
 
 
-def test_the_words_of_every_script_are_known_to_the_rule_on_withdrawals():
-    import m7_grpo as X
-
-    forms = [P.GO_FREEZE, "Model A is v24_42", X.GO_SMOKE, X.GO_TRAIN, X.GO_ON.format("C_42"), X.GO_ON_STOP.format("KL", "GPU check beta0", 0),
-             X.GO_ON_STOP.format("log-probability", "C_42", 3) + ", time 2", X.GO_ON_CHANGED.format("0" * 12, "1" * 12).removesuffix(", because ")]
-    assert all(P.SCOPES.fullmatch(P.plain(words)) for words in forms)
-
-
 def test_an_approval_stands_until_its_own_scope_is_withdrawn_and_can_be_given_again(repo):
     decide(repo, approval("D4", OTHER), approval("D5", GO), f"| D6 | WITHDRAWN: {OTHER} | Owner |")
     assert P.approved("D5", GO, repo) and P.approved("D1", GO, repo) and not P.approved("D4", OTHER, repo)
@@ -114,79 +106,89 @@ def test_an_approval_stands_until_its_own_scope_is_withdrawn_and_can_be_given_ag
 
 
 OTHER = "go for the made-up test and its two repeats"
-TAKEN_BACK = {  # what a row after D5 can say
-    "by its number": "| D6 | D5 is withdrawn, no runs | Owner |",
-    "by its number behind the word": "| D6 | WITHDRAWN: D5 | Owner |",
-    "in small letters": "| D6 | d5 withdrawn | owner |",
-    "in the form of the longer rows": "| D6 | **The approval in D5 is withdrawn, 2026-12-30** (owner). The pool stays as it is. | The prompts have changed. |",
-    "the word in another sentence": "| D6 | This is about D5. It is revoked. | Owner |",
-    "by its words": f"| D6 | I take back: {GO} | Owner |",
-    "by its words in a sentence": f"| D6 | The approval to {GO} is cancelled | Owner |",
-    "no longer": "| D6 | D5 no longer holds | Owner |",
-    "not any more": "| D6 | D5 does not count any more | Owner |",
-    "on hold": "| D6 | D5 is on hold | Owner |",
-    "a plain no": "| D6 | Do not use D5 | Owner |",
-    "wait": "| D6 | Wait with D5 until January | Owner |",
-    "stop": "| D6 | Stop everything under D5 | Owner |",
-    "a clause in between": "| D6 | D5, which I gave yesterday, is not to be used | Owner |",
-    "replaced, in a list": "| D6 | " + "The figures of the second run are in the report of the reviewer, who read them twice; " * 2 + "this replaces D1, D4 and D5 | Owner |",
-    "a range": "| D7 | D4 to D6 are withdrawn | Owner |",
-    "a range with a dash": "| D7 | WITHDRAWN: D3–D6 | Owner |",
-    "all of them": "| D6 | All approvals are withdrawn | Owner |",
-    "another one and every later one": "| D6 | D1 and every later approval are withdrawn | Owner |",
-    "another one and this one in other words": "| D6 | D1 and the freeze of the pool are withdrawn | Owner |",
-    "unclear: which approval?": "| D6 | My approval is withdrawn | Owner |",
-    "unclear: other words": "| D6 | WITHDRAWN: the freeze of the prompts | Owner |",
-    "unclear: the row above": "| D6 | The go in the row above is no longer valid | Owner |",
-    "written down by Claude": "| D6 | The owner withdrew D5 today | Claude |",
-    "outside the table": "D5 is withdrawn.",
-    "an approval of the withdrawal": "| D6 | APPROVED: the withdrawal of D5 | Owner |",
-    "an approval of a withdrawal without a number": "| D6 | APPROVED: withdraw the freeze | Owner |",
+SUSPENDED = {  # what an owner's row after D5 can say. Nobody has to find the right word: naming the approval is enough
+    **{x: f"| D6 | {x} | Owner |" for x in (
+        "D5 is withdrawn, no runs", "WITHDRAWN: D5", "Ignore D5", "D5 is rejected", "Halt D5", "D5 is postponed", "D5 was a mistake", "Not D5", "I changed my mind about D5",
+        "D5: hold off", "Please read D5 again", "Decision 5 is out", "D4 and 5 are out", "D3, D4, 5 and 7: no", "D3/5 are off", "D4 to D6 are off", "D3–D6 are off", "d05 is off",
+        "The pool was frozen as approved in D5", "REJECTED: APPROVED: something in D5", f"I take back: {GO}", f"NOT APPROVED: {GO}")},
+    "in small letters": "| D6 | d5 is off | owner |",
+    "with Claude": "| D6 | D5 is off | Owner / Claude |",
+    "in the form of the longer rows": "| D6 | **D5 is off, 2026-12-30** (owner). The pool stays as it is. | The prompts have changed. |",
+    "far down in a long row": "| D6 | " + "The figures of the second run are in the report of the reviewer. " * 5 + "| They no longer fit D5. Owner |",
+    "outside the table": "D5 is off.",
+    "almost the fixed form": f"| D6 | APPROVED: {OTHER} instead of D5 | Owner, today |",
 }
 STANDS = {
-    "another approval, by its number": "| D6 | D4 is withdrawn | Owner |",
+    "another approval": "| D6 | D4 is withdrawn | Owner |",
     "another approval, by its words": f"| D6 | WITHDRAWN: {OTHER} | Owner |",
-    "two others": "| D6 | D1 and D4 are withdrawn | Owner |",
+    "longer words that begin with these": f"| D6 | NOT APPROVED: {GO}-2 | Owner |",
     "a longer number": "| D6 | D55 is withdrawn | Owner |",
-    "it was used": "| D6 | The pool was frozen as approved in D5 | Owner |",
-    "a report that names it": "| D6 | **Checked with D5.** The clustered version is not allowed and B'' does not run | Claude, on the rules of D90 |",
-    "a long report that names it": "| D6 | **GPU checks passed, 2026-12-30** (owner, D5). They took 58 minutes, as the plan of D5 expects, and the two equal runs did not drift apart "
-                                   "by more than 4%, so the limit of the resume test was the lower one, 10%. | Owner |",
+    "a report of Claude": "| D6 | **Checked with D5.** The clustered version is not allowed; the owner has the numbers | Claude, on the rules of D90 |",
     "a decision of the owner on something else": "| D6 | The limit of 95% does not hold for C1 | Owner |",
-    "a refusal to go on after a stop": "| D6 | NOT APPROVED: go on with M7 after the log-probability stop in C_42 at step 3 | Owner |",
-    "a refusal to go on after a stop in a GPU check": "| D6 | Not approved: go on with M7 after the KL stop in GPU check beta0 at step 0, time 2 | Owner |",
-    "a refusal to go on under changed conditions": "| D6 | NOT APPROVED: go on with M7 with changed conditions 0123456789ab to ba9876543210, because the engine is newer | Owner |",
-    "a refusal to go on with weights that are not finite": "| D6 | not approved: go on with M7 after weights that are not finite in R_42 | Owner |",
-    "a refusal of the runs": "| D6 | NOT APPROVED: go for the M7 GRPO runs | Owner |",
-    "a refusal of the GPU checks": "| D6 | NOT APPROVED: go for the M7 smoke test and timing run | Owner |",
-    "another Model A withdrawn": "| D6 | WITHDRAWN: Model A is quote_42 | Owner |",
-    "one more approval": approval("D6", "go on with M7 after weights that are not finite in C_42"),
-    "one more approval, with a reason": approval("D6", "go on with M7 with changed conditions 0123456789ab to ba9876543210, because the old engine is no longer valid and was withdrawn"),
+    "another approval that names it": approval("D6", "go on with M7 with changed conditions 0123456789ab to ba9876543210, because the code of D5 was withdrawn"),
     "the same approval once more": approval("D6", GO),
 }
 
 
-@pytest.mark.parametrize("case", TAKEN_BACK)
-def test_a_later_row_that_takes_an_approval_back_cancels_it_also_when_it_is_unclear(repo, case):
+@pytest.mark.parametrize("case", SUSPENDED)
+def test_any_later_row_of_the_owner_that_names_an_approval_suspends_it(repo, case):
     decide(repo, approval("D4", OTHER), approval("D5", GO))
     assert P.approved("D5", GO, repo)
-    decide(repo, TAKEN_BACK[case])
+    decide(repo, SUSPENDED[case])
     assert not P.approved("D5", GO, repo)
     decide(repo, approval("D8", GO))
     assert P.approved("D8", GO, repo) and not P.approved("D5", GO, repo)  # a new row counts, the old one does not come back
 
 
 @pytest.mark.parametrize("case", STANDS)
-def test_a_row_about_something_else_cancels_nothing(repo, case):
-    decide(repo, "| D2 | WITHDRAWN: D5 | Owner |", approval("D4", OTHER), approval("D5", GO), STANDS[case])  # an earlier row cannot take it back
+def test_a_row_that_does_not_name_it_or_is_an_approval_itself_suspends_nothing(repo, case):
+    decide(repo, "| D2 | WITHDRAWN: D5 | Owner |", approval("D4", OTHER), approval("D5", GO), STANDS[case])  # an earlier row cannot suspend it
     assert P.approved("D5", GO, repo)
 
 
-def test_an_approval_that_was_cancelled_does_not_come_back_because_of_a_later_row(repo):
-    decide(repo, approval("D5", GO), "| D6 | WITHDRAWN: the made-up plan | Owner |")
-    assert not P.approved("D5", GO, repo)  # unclear
-    decide(repo, approval("D7", "the made-up plan"))  # now these words are an approval of their own
-    assert not P.approved("D5", GO, repo)
+def test_a_step_is_not_mistaken_for_another_one(repo):
+    words = "go on with M7 after the KL stop in C_42 at step 3"
+    decide(repo, approval("D5", words), f"| D6 | NOT APPROVED: {words}0 | Owner |", f"| D7 | NOT APPROVED: {words}, time 2 | Owner |")
+    assert P.approved("D5", words, repo)
+    decide(repo, f"| D8 | NOT APPROVED: {words}, sorry | Owner |")
+    assert not P.approved("D5", words, repo)
+
+
+@pytest.mark.parametrize("row", ["| D6 | STOP M7 | Owner |", "| D6 | Stop M7, there is no power on Friday | Owner |", "| D6 | **STOP M7**, 2026-12-30 (owner) | The prompts have changed |",
+                                 "| STOP M7 | Owner |", "| D6 | stop the M7 runs | owner |", "| D6 | For all runs: STOP M7 | Owner |", "STOP M7", "| D6 | STOP M7 | Claude |"])
+def test_stop_m7_holds_until_a_later_resume_in_the_fixed_form(repo, row):
+    assert P.stopped(repo) is None
+    decide(repo, "| D5 | RESUME M7 | Owner |", row)
+    assert "| Dnn | RESUME M7 | Owner |" in P.stopped(repo)
+    for n, text in enumerate(("| D{} | resume M7 | Owner |", "| D{} | RESUME M7 if the checks pass | Owner |", "| D{} | RESUME M7 | Claude |", "| D{} | RESUME M7 | Owner to decide |", "> | D{} | RESUME M7 | Owner |",
+                              "```\n| D{} | RESUME M7 | Owner |\n```", "<!--\n| D{} | RESUME M7 | Owner |\n-->", "| D3 | RESUME M7 | Owner |", "| D{} | APPROVED: RESUME M7 | Owner |")):
+        decide(repo, text.format(10 + n))  # D3 is taken already
+        assert P.stopped(repo), text
+    with (repo / "DECISIONS.md").open("a") as f:
+        f.write("| D30 | RESUME M7 | Owner |\n")
+    assert P.stopped(repo)  # not committed
+    git(repo, "commit", "-qam", "z")
+    assert P.stopped(repo) is None and P.approved("D1", GO, repo)  # what was approved before still is
+    with (repo / "DECISIONS.md").open("a") as f:
+        f.write(row + "\n")
+    assert P.stopped(repo)  # a stop counts as soon as it is written
+
+
+def test_nothing_is_checked_or_frozen_while_m7_is_stopped(repo, monkeypatch, capsys):
+    monkeypatch.setattr(P, "ROOT", repo)
+    decide(repo, "| D6 | STOP M7 | Owner |")
+    assert P.main(["prune", "--freeze", "D1"]) == 3
+    assert capsys.readouterr().out.startswith("STOP AND ASK: ")
+
+
+def test_rows_that_only_speak_of_stopping_do_not_stop_m7(repo):
+    decide(repo, "| D6 | The stop rules of M7 stay as they are | Owner |", "| D7 | M7 stops after seed 42 | Owner |", "| D8 | Stop the pilot | Owner |")
+    assert P.stopped(repo) is None
+
+
+def test_in_the_real_log_the_approvals_of_model_a_and_of_the_pool_stand():
+    text = (ROOT / "DECISIONS.md").read_text().split("| D104 |")[0]
+    assert {a.number for a in P.approvals(text) if not a.taken_back} >= {"D101", "D103"}  # D102 names D101 and speaks of the owner, but is not the owner's
 
 
 def test_a_withdrawal_that_is_written_but_not_committed_counts_already(repo):

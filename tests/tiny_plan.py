@@ -53,6 +53,15 @@ def stop(root: Path, run: str, step: int, kind: str = "log-probability") -> None
         f.write(json.dumps(row) + "\n")
 
 
+def logged(root: Path, run: str, step: int, kind: str = "log-probability", file: str = "metrics.jsonl", clock: float = 1.0) -> None:
+    """The row that the trainer writes to the log of a run in a step that stops; with the kind "" in a step without a fault."""
+    path = root / "outputs/m7" / run / file
+    path.parent.mkdir(parents=True, exist_ok=True)
+    row = {"step": step, "clock": clock, "kl": 0.3 if kind == "KL" else None, "reference_passes": 0, "library": {G.LOGP_GAP: 0.06 if kind == "log-probability" else 0.01}}
+    with path.open("a") as f:
+        f.write(json.dumps(row) + "\n")
+
+
 def wanted(shown: str) -> list[str]:
     """What the owner would have to approve, from the rows that a script asks for."""
     return list(dict.fromkeys(re.findall(r"\| Dnn \| APPROVED: (.+?) \| Owner \|", shown)))

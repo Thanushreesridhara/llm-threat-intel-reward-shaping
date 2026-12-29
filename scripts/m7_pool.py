@@ -68,16 +68,8 @@ def row_of_approval(words: str, number: str = "Dnn") -> str:
 
 
 FORM = re.compile(r"\| (D\d+) \| APPROVED: ([^|]+) \| Owner \|")
-TAKES_BACK = re.compile(r"\b(?:withdr[ae]w\w*|revo[kc]\w*|rescind\w*|retract\w*|repeal\w*|annul\w*|nullif\w*|void(?:ed)?|disapprov\w*|(?:take[ns]?|taking|took)\b.{0,80}?\bback)\b")
-ENDS = re.compile(r"\b(?:cancel\w*|no longer|any ?more|not (?:valid|approved|in force)|invalid(?:ate[sd]?)?|suspend\w*|on hold|supersed\w*|overrul\w*|lapse[sd]?|expire[sd]?)\b")
-DOUBTS = re.compile(r"\b(?:not?|never|cannot|(?:do|does|did|is|are|was|were|ca|wo|must|should)nt|stop|until|unless|replac\w*|wait|paus\w*|undo\w*)\b")
-OF_APPROVALS = re.compile(r"\b(?:approv\w*|permission|consent|go|go-ahead|allowed)\b")
-# The words of every approval that an M7 script asks for (a test compares them with scripts/m7_grpo.py), as plain() writes them. A row that
-# refuses or withdraws one of them is clear about what it means, also if that was never approved.
-SCOPES = re.compile(r"freeze the pruned grpo pool|model a is \w+|go for the m7 (?:smoke test and timing run|grpo runs)|go on with m7 (?:after the [\w-]+ stop in "
-                    r"(?:gpu check )?\w+ at step \d+(?:, time \d+)?|after weights that are not finite in \w+|with changed conditions \w+ to \w+)")
-SHORT = 150  # characters: a sentence of the owner up to this length is read as a whole
-MORE = re.compile(r"\b(?:all|every\w*|each|any|both|others?|remaining|rest|previous|earlier|later|following|since|also|too|and (?!d ?\d|scope[\dx]))")
+RESUME = re.compile(r"\| (D\d+) \| RESUME M7 \| Owner \|")
+NUMBER = re.compile(r"\W*(D\d+)\W*\|")
 
 
 @dataclass
@@ -85,7 +77,7 @@ class Approval:
     number: str
     words: str
     line: int
-    taken_back: str = ""  # which later row takes it back, or can be read that way
+    taken_back: str = ""  # which later row suspends it
 
 
 def plain(text: str) -> str:
@@ -93,85 +85,92 @@ def plain(text: str) -> str:
 
 
 def numbers(text: str) -> set[int]:
-    """The decisions that a text names: D5, "decision 5", and every number of "D4 to D6"."""
+    """The decisions that a text names: D5, "decision 5", and every number of "D4 to D6" and "D4, 5 and 6"."""
     named = {int(n) for n in re.findall(r"\b(?:d|decision|row|number)[ -]?0*(\d{1,6})\b", text)}
+    for more in re.findall(r"\bd ?\d{1,6}((?:(?: ?[,/&+]| and| or)+ ?d? ?\d{1,6}\b)+)", text):
+        named |= {int(n) for n in re.findall(r"\d+", more)}
     for a, b in re.findall(r"\bd ?0*(\d{1,6}) ?(?:-|\u2013|\u2014|to|through|until) ?d? ?0*(\d{1,6})\b", text):
         named |= set(range(int(a), min(int(b), int(a) + 10000) + 1))
     return named
 
 
-def takes_back(line: str, number: str, words: str, scopes: list[str]) -> bool:
-    """Does this later line take back the approval `number` for `words`? If that is unclear, it does.
+def of_the_owner(line: str) -> bool:
+    """The log marks a row of the owner in two ways: in the last cell, or with "(owner" in the text. A line outside the table counts too."""
+    text = plain(line)
+    return not text.startswith("|") or "owner" in text.rstrip(" |").rsplit("|", 1)[-1] or "(owner" in text
 
-    `scopes`: the words of all approvals above this line, the longest first. They are read as names, so the "not" in one of them is no doubt
-    about anything.
-    Yes, if a sentence names the approval, by number or words, and says that it is withdrawn, cancelled, no longer valid or the like, whoever
-    wrote the row. In a row of the owner also: a sentence that names it with a "not", "stop", "until" or the like (in a long sentence, the
-    part between two commas); a withdrawal in the sentence before or after the one that names it; and a withdrawal that names no approval,
-    or another one together with "all", "later", "and ...".
-    No, if the row only mentions the approval, or clearly withdraws another one. A new approval that says "go ..." takes back only what it
-    names: the reason in it may well speak of something that is no longer valid.
-    """
-    text, table, new = plain(line), line.lstrip().startswith("|"), FORM.fullmatch(line)
-    owner = not table or "owner" in text.rstrip(" |").rsplit("|", 1)[-1] or "(owner" in text  # the two ways in which the log marks them
-    if table:
-        text = text.lstrip("| ").partition("|")[2]  # without its own number
-    for n, scope in enumerate(scopes):
-        if new and scope == new[2]:
-            continue  # what it approves can be a withdrawal
-        text = re.sub(rf"(?<![\w-]){re.escape(plain(scope))}(?![\w-])", f"scope{n}", text)
-    text = text if new else SCOPES.sub("scopex", text)
-    own, me = int(number[1:]), re.compile(rf"\bscope{scopes.index(words)}\b")
 
-    def named(sentence: str) -> bool:
-        return own in numbers(sentence) or bool(me.search(sentence))
-
-    def another(sentence: str) -> bool:
-        return not named(sentence) and bool(numbers(sentence) or re.search(r"\bscope[\dx]", sentence)) and not MORE.search(sentence)
-
-    def ended(sentence: str) -> bool:
-        return bool(TAKES_BACK.search(sentence) or ENDS.search(sentence))
-
-    def in_doubt(sentence: str) -> bool:
-        parts = [sentence] if len(sentence) <= SHORT else re.split(r"[;:()]|,(?! ?(?:and )?d ?\d)", sentence)
-        return any(named(x) and DOUBTS.search(x) for x in parts)
-
-    sentences = [x for x in re.split(r"(?<=[.;!?])\s+", text) if x.strip(" |")]
-    if any(named(x) and ended(x) for x in sentences):
-        return True
-    if not owner:
+def suspends(line: str, number: str, words: str) -> bool:
+    """Does this later line suspend the approval `number` for `words`? Yes, if it is the owner's and names it by its number or by exactly its
+    words, whatever else it says, so no wording can be missed. Only a row that is itself an approval in the fixed form does not."""
+    if FORM.fullmatch(line) or not of_the_owner(line):
         return False
-    if any(map(named, sentences)):
-        near = any(ended(x) and not another(x) and any(map(named, sentences[max(0, n - 1) : n + 2])) for n, x in enumerate(sentences))
-        return near or not new and any(map(in_doubt, sentences))
-    if new and new[2].startswith("go "):
-        return False
-    return any((TAKES_BACK.search(x) or ENDS.search(x) and OF_APPROVALS.search(x)) and not another(x) for x in sentences)
+    text = plain(line)
+    own_number, _, rest = text.lstrip("| ").partition("|") if text.startswith("|") else ("", "", text)
+    rest = rest if re.fullmatch(r"\W*d\d+\W*", own_number) else text  # without its own number
+    return int(number[1:]) in numbers(rest) or bool(re.search(rf"(?<![\w-]){re.escape(plain(words))}(?![\w-]|, time \d)", rest))
+
+
+def visible(lines: list[str]) -> list[bool]:
+    """False for the lines of code blocks and comments: a row in the fixed form there is only an example."""
+    out, block, comment = [], False, False
+    for line in lines:
+        block ^= line.lstrip(" >").startswith(("```", "~~~"))
+        comment = "<!--" in line or comment
+        out.append(not block and not comment)
+        comment = comment and "-->" not in line
+    return out
+
+
+def taken(lines: list[str]) -> list[str]:
+    return [m[1] for x in lines if (m := NUMBER.match(x))]
 
 
 def approvals(text: str) -> list[Approval]:
-    """The approvals in the text of DECISIONS.md, each with the later row that takes it back, if there is one.
+    """The approvals in the text of DECISIONS.md, each with the later row that suspends it, if there is one.
 
     A row counts only if it is row_of_approval() and nothing else, character for character. So a negation, a quotation, a longer text or
     "Owner to decide" is no approval, and neither is an example in a code block or a comment. A number that two rows share is unclear.
     """
-    lines, found, block, comment = text.splitlines(), [], False, False
-    used = [m[1] for x in lines if (m := re.match(r"\W*(D\d+)\W*\|", x))]
+    lines, found = text.splitlines(), []
+    used, shown = taken(lines), visible(lines)
     for n, line in enumerate(lines):
-        block ^= line.lstrip(" >").startswith(("```", "~~~"))
-        comment = "<!--" in line or comment
-        if not block and not comment and (m := FORM.fullmatch(line)):
+        if shown[n] and (m := FORM.fullmatch(line)):
             found.append(Approval(m[1], m[2], n, "" if used.count(m[1]) == 1 else "another row with the same number"))
-        comment = comment and "-->" not in line
-    above = [sorted({a.words for a in found if a.line < n}, key=lambda w: (-len(w), w)) for n in range(len(lines))]  # so no later row changes what a line means
     for a in found:
-        if not a.taken_back and (later := next((x for n, x in enumerate(lines) if n > a.line and x.strip() and takes_back(x, a.number, a.words, above[n])), None)):
-            a.taken_back = f"the later row {m[1]}" if (m := re.match(r"\W*(D\d+)\W*\|", later)) else "a later line"
+        if not a.taken_back and (later := next((x for x in lines[a.line + 1 :] if x.strip() and suspends(x, a.number, a.words)), None)):
+            a.taken_back = f"the later row {m[1]}" if (m := NUMBER.match(later)) else "a later line"
     return found
 
 
+def stop_of_m7(text: str) -> str | None:
+    """The last line that says STOP M7, if no row RESUME_ROW follows it. A stop is read generously: a cell of any row that begins with these
+    words, in capitals or not, or a row of the owner that has them anywhere. A resume has to have the fixed form and a number of its own."""
+    lines, found = text.splitlines(), None
+    used, shown = taken(lines), visible(lines)
+    for n, line in enumerate(lines):
+        words = plain(line)
+        if any(re.match(r"\W*stop (?:(?:the|all) )*m7\b", cell) for cell in words.split("|")) or of_the_owner(line) and re.search(r"\bstop m7\b", words):
+            found = line
+        elif shown[n] and (m := RESUME.fullmatch(line)) and used.count(m[1]) == 1:
+            found = None
+    return found
+
+
+RESUME_ROW = "| Dnn | RESUME M7 | Owner |"
+
+
+def stopped(root: Path = ROOT) -> str | None:
+    """What to ask the owner while a STOP M7 holds. It counts as soon as it is written; a RESUME M7 only when it is committed."""
+    file = root / "DECISIONS.md"
+    if line := stop_of_m7(committed("DECISIONS.md", root) or "") or stop_of_m7(file.read_text() if file.exists() else ""):
+        name = m[1] if (m := NUMBER.match(line)) else "a line without a number"
+        return f"DECISIONS.md says STOP M7 ({name}). Nothing in M7 starts before a later committed row in exactly this form: {RESUME_ROW}"
+    return None
+
+
 def decisions(root: Path = ROOT) -> list[Approval]:
-    """The approvals in the committed DECISIONS.md. One that the file on disk takes back or no longer has is taken back already."""
+    """The approvals in the committed DECISIONS.md. One that the file on disk suspends or no longer has is suspended already."""
     file = root / "DECISIONS.md"
     on_disk = {(a.number, a.words): a.taken_back for a in approvals(file.read_text() if file.exists() else "")}
     found = approvals(committed("DECISIONS.md", root) or "")
@@ -181,15 +180,15 @@ def decisions(root: Path = ROOT) -> list[Approval]:
 
 
 def standing(words: str, root: Path = ROOT) -> set[str]:
-    """The numbers of the committed decisions that approve exactly `words` and that no later row takes back."""
+    """The numbers of the committed decisions that approve exactly `words` and that no later row suspends."""
     return {a.number for a in decisions(root) if a.words == words and not a.taken_back}
 
 
 def taken_back(decision: str | None, words: str, root: Path = ROOT) -> str | None:
-    """What to ask the owner, if this approval was given and then taken back or put in doubt."""
+    """What to ask the owner, if this approval was given and then suspended."""
     for a in decisions(root):
         if (a.number, a.words) == (decision, words) and a.taken_back:
-            return (f"{a.number} approved '{a.words}', but {a.taken_back} takes it back or can be read that way. "
+            return (f"{a.number} approved '{a.words}', but {a.taken_back} names it or its words, so it is suspended. "
                     f"It counts again only with a new committed row in exactly this form: {row_of_approval(words)}")
     return None
 
@@ -409,6 +408,9 @@ def main(argv: list[str] | None = None) -> int:
     p.add_argument("--freeze", metavar="DECISION")
     p.add_argument("--model-a", metavar="DECISION")
     a = p.parse_args(argv)
+    if reason := stopped(ROOT):
+        print(f"STOP AND ASK: {reason}")
+        return 3
     asked = [(a.freeze, GO_FREEZE), *((a.model_a, f"Model A is {m.name}") for m in sorted((ROOT / "outputs/m6/sft").glob("*_42")))]
     if reason := next(filter(None, (taken_back(decision, words, ROOT) for decision, words in asked)), None):
         print(f"STOP AND ASK: {reason}")

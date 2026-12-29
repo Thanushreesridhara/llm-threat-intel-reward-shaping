@@ -99,7 +99,7 @@ def main():
     set_up("resumed", stop_at=2)[0].train()
     resumed, checkpoint = set_up("resumed", resume=True)
     resumed.train(resume_from_checkpoint=str(checkpoint))
-    logs = [[{k: v for k, v in r.items() if k not in ("clock", "seconds", "library")}
+    logs = [[{k: v for k, v in r.items() if k not in ("clock", "raw", "seconds", "library")}
              for r in G.read_jsonl(Path(n) / "metrics.jsonl")] for n in ("straight", "resumed")]
     last = "checkpoints/checkpoint-4"
 

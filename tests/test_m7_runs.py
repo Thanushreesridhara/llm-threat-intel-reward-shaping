@@ -138,6 +138,28 @@ def test_a_stop_blocks_the_gpu_checks_and_the_runs_until_a_row_names_the_run_and
         assert blocked(("devselect", "--arm", "Bp", "--seed", 42, "--go", "D2")) == words
 
 
+def test_stop_m7_blocks_every_command_and_a_kept_folder_of_a_stopped_check_is_read(tmp_path, capsys, monkeypatch):
+    monkeypatch.setattr(X, "MIN_FORMAT", 0.5)
+    with tiny_world.world(tmp_path) as root:
+        base = ("smoke", "base", "--go", "D1")
+        monkeypatch.setattr(tiny.Engine, "offset", 0.06)
+        assert call(*base) == 3
+        monkeypatch.setattr(tiny.Engine, "offset", 0.0)
+        words = plan.wanted(capsys.readouterr().out)
+        decide(root, plan.approval("D11", words[0]))
+        assert call(*base) == 0 and len(list(X.OUT.glob("smoke/*/base.broken-*"))) == 1
+        decide(root, "| D12 | D11 was a mistake | Owner |")
+        (X.OUT / "stops.jsonl").unlink()
+        capsys.readouterr()
+        assert call("verdict") == 3 and plan.wanted(capsys.readouterr().out) == words  # from the kept folder alone
+        decide(root, plan.approval("D13", words[0]), "| D14 | STOP M7 | Owner |")
+        for argv in (base, ("smoke", "beta0", "--go", "D1"), ("verdict",), ("seeds",), ("train", "--arm", "Bp", "--seed", 42, "--go", "D2"), ("devselect", "--model-a", "--go", "D2")):
+            assert call(*argv) == 3 and "RESUME M7" in capsys.readouterr().out, argv
+        assert V.main() == 3 and "RESUME M7" in capsys.readouterr().out
+        decide(root, "| D15 | RESUME M7 | Owner |")
+        assert call(*base) == 0
+
+
 def test_a_kl_error_is_a_stop_and_not_a_crash(tmp_path, capsys, monkeypatch):
     with tiny_world.world(tmp_path) as root:
         def stops(*argv) -> str:

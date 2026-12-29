@@ -16,7 +16,8 @@ of the computer, the same command goes on where things stand. A run that crashes
 long as it gets on; if it crashes twice at the same point, this script stops. --smoke and --train are the numbers of the owner's
 decisions. They are handed to the steps: each step checks its own approval and its place in the order, and nothing here can skip that.
 A step that says STOP AND ASK is final, and so is a difference between the present conditions and those of the runs so far: started again,
-this script stops at once until the owner's row for it is committed. --status shows every stop, what is open and what the owner has let pass.
+this script stops at once until the owner's row for it is committed. A row STOP M7 in DECISIONS.md holds
+before every step until a later row RESUME M7. --status shows every stop, what is open and what the owner has let pass.
 While code is not committed or another job uses the GPU, this script waits. Killed on its own, it leaves the running step to finish and
 starts nothing more; to stop both, use the process group that it names in its first line: kill -- -NUMBER.
 Exit code 0: finished, or a planned stop. 3: stop and ask. 1: a step was refused or failed.
@@ -200,7 +201,7 @@ def status(states: list[tuple[str, bool]]) -> None:
     manifest = P.load_manifest(ROOT)
     for x in X.open_questions(manifest):
         print(f"OPEN: {x}")
-    with contextlib.suppress(ValueError, KeyError, IndexError, TypeError):  # a file that cannot be read is an open question already
+    with contextlib.suppress(ValueError, KeyError, IndexError, TypeError, AttributeError):  # a file that cannot be read is an open question already
         X.show_let_pass(X.let_pass(manifest))
     path = X.OUT / "m7_all.lock"
     with path.open() if path.exists() else contextlib.nullcontext() as lock:

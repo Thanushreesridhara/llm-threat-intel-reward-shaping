@@ -15,8 +15,9 @@ owner's approval for GO_SMOKE or GO_TRAIN (standing() in scripts/m7_pool.py has 
 the committed number of seeds, and every step that order() puts first. All this holds in the same way for a step that is started by hand.
 Exit code 0: done. 3: stop and ask the owner. 1: refused or failed.
 A stop for the log-probability gap or for a KL error is kept in outputs/m7/stops.jsonl. Nothing here starts again, the GPU checks included,
-before a row of the owner names its run and its step; the same holds for weights that are not finite and for runs under other conditions
-(code, packages, settings, inputs). open_questions() has them all, and every report lists what the owner has let pass (let_pass()).
+before a row of the owner names its run and its step. The logs of the runs are compared with that file. The same holds for weights that
+are not finite and for runs under other conditions (code, packages, settings, inputs). A row STOP M7 blocks everything until RESUME M7.
+open_questions() has them all, and every report lists what the owner has let pass (let_pass()).
 Outputs hold answers and prompt IDs, so they stay under outputs/ (not committed). No command prints an accuracy.
 """
 
@@ -116,7 +117,7 @@ def not_committed() -> str | None:
 
 
 def why_not_start(go: str | None, words: str) -> str | None:
-    if reason := P.taken_back(go, words, ROOT):
+    if reason := P.stopped(ROOT) or P.taken_back(go, words, ROOT):
         return STOP_AND_ASK + reason
     if not P.approved(go, words, ROOT):
         return f"needs --go with a committed owner decision in exactly this form: {P.row_of_approval(words)}"
@@ -232,12 +233,31 @@ def broken_weights() -> list[dict]:
             for p in sorted(OUT.glob("runs/*/runs.jsonl")) if any(r.get("finite_weights") is False for r in G.read_jsonl(p))]
 
 
+def logged_faults() -> dict[tuple, list[str]]:
+    """What the logs of the runs and of the GPU checks themselves say: {(run, kind, step): one reason for each time}. Also the rows that a
+    resume has moved to metrics.redone.jsonl, and the kept folders of GPU checks that stopped."""
+    found: dict = {}
+    for path in sorted([*OUT.glob("runs/*/metrics*.jsonl"), *OUT.glob("smoke/*/*/metrics*.jsonl")]):
+        run = re.sub(r"\.broken-\d+$", "", str(path.parent.relative_to(OUT)))
+        for row in G.read_jsonl(path):
+            for kind, why in G.stop_reasons(row, probe=run.endswith("/beta0")).items():  # part 2 of the beta-0 test scores a reference on purpose
+                found.setdefault((run, kind, row["step"]), {})[json.dumps(row, sort_keys=True)] = why  # a crash can leave a row in two files
+    return {key: list(rows.values()) for key, rows in found.items()}
+
+
 def saved_stops() -> list[dict]:
     """Every stop that a run or a GPU check has saved, also one of an earlier code, with the words that let M7 go on and the owner's
-    decision, if there is one. If a run stops again at the same step, it needs a row of its own."""
+    decision, if there is one. If a run stops again at the same step, it needs a row of its own.
+
+    A fault in the logs without a stop for the same run, kind and step counts as a stop too. So it does not help to delete or change
+    the file of stops: the row has to name what the log says."""
     file, seen, found = OUT / STOPS, Counter(), []
-    for line in file.read_text().splitlines() if file.exists() else []:
-        stop = json.loads(line)
+    stops = [json.loads(line) for line in (file.read_text().splitlines() if file.exists() else [])]
+    kept = Counter((s["run"], s["kind"], s["step"]) for s in stops)
+    for (run, kind, step), reasons in logged_faults().items():
+        missing = len(reasons) - kept[run, kind, step]
+        stops += [{"run": run, "kind": kind, "step": step, "why": f"{why}. This is in the log of the run, but {STOPS} has no stop for it"} for why in reasons[:max(missing, 0)]]
+    for stop in stops:
         top, *rest = Path(stop["run"]).parts  # runs/C_42 or smoke/HASH/LEG
         name = rest[0] if top == "runs" else f"GPU check {rest[1]}"
         seen[key := (stop["kind"], name, stop["step"])] += 1
@@ -248,11 +268,11 @@ def saved_stops() -> list[dict]:
 
 def open_questions(manifest: dict) -> list[str]:
     """Everything for which nothing in M7 goes on before the owner has decided."""
-    found, source = [], manifest["source"]
+    found, source = [x for x in [P.stopped(ROOT)] if x], manifest["source"]
     try:
         found += [f"{x['run']}, step {x['step']}: {x['why']}. {needs(x['words'])}" for x in saved_stops() if not x["decision"]]
-    except (ValueError, KeyError, IndexError, TypeError):
-        found.append(f"{(OUT / STOPS).relative_to(ROOT)} has a line that cannot be read, so it is not known where M7 stopped")
+    except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+        found.append(f"{(OUT / STOPS).relative_to(ROOT)} or the log of a run has a line that cannot be read, so it is not known where M7 stopped")
     for number, words in ((manifest.get("decision"), P.GO_FREEZE), (source.get("model_a_decision"), f"Model A is {Path(source.get('model_a', '')).parent.name}")):
         # the runs rest on these two as long as they go on. The frozen file keeps the old number, so a later row for the same words counts
         if number not in (None, "D87") and not P.standing(words, ROOT):  # D87: a clear winner, which needed no row
@@ -371,10 +391,10 @@ def run(arm: str, seed: int, steps: int, out: Path, data: tuple, resume: bool = 
 
     trainer = build(cfg, order, data, model, tokenizer, out, checkpoint=checkpoint, stop_at=stop_at, compare_at=compare_at, **overrides)
     torch.cuda.reset_peak_memory_stats()
-    began = time.time()
+    began = G.raw_clock()
     trainer.train(resume_from_checkpoint=str(checkpoint) if checkpoint else None)
     record = G.close_run(out, cfg, trainer, checkpoint, {
-        "train_seconds": round(time.time() - began, 1), "gpu_start_mib": vram.start_mib, "gpu_peak_device_mib": vram.peak,
+        "train_seconds": round(G.raw_clock() - began, 1), "gpu_start_mib": vram.start_mib, "gpu_peak_device_mib": vram.peak,
         "torch_peak_allocated_mib": torch.cuda.max_memory_allocated() // 1024**2, "torch_peak_reserved_mib": torch.cuda.max_memory_reserved() // 1024**2})
     print("RUN " + json.dumps(record), flush=True)
     if compare_at:

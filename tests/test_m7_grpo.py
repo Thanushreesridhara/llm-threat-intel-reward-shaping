@@ -7,6 +7,7 @@ import json
 import math
 import os
 import sys
+import time
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -30,10 +31,10 @@ INPUTS = {"prompts": "x", "sampling": open_pools.GRPO_SAMPLING}
 MAIN = ("Bp", "C", "R", "Bpp")
 CPU = {"use_cpu": True, "bf16": False, "gradient_checkpointing": False, "optim": "adamw_torch", "save_steps": 2}
 POOL = {i["id"]: i for i in tiny.items(20)}  # 8 prompts per step, so a run of 6 steps starts the pool twice again
-LOG = {"step", "clock", "seconds", "loss", "loss_by_hand", "loss_size", "grad_norm", "lr", "kl", "reference_passes",
-       "missing_gold", "prompts", "types", "unrelated_but_near", "terms", "reward", "flat_groups", "mean_abs_advantage",
-       "wrong_valid", "wrong_valid_paid", "wrong_valid_credit", "tokens", "longest", "cut", "format_valid",
-       "repetition", "entropy", "library"}
+LOG = {"step", "clock", "raw", "seconds", "loss", "loss_by_hand", "loss_size", "grad_norm", "lr", "kl",
+       "reference_passes", "missing_gold", "prompts", "types", "unrelated_but_near", "terms", "reward",
+       "flat_groups", "mean_abs_advantage", "wrong_valid", "wrong_valid_paid", "wrong_valid_credit", "tokens",
+       "longest", "cut", "format_valid", "repetition", "entropy", "library"}
 
 
 @pytest.fixture(autouse=True)
@@ -64,7 +65,7 @@ def run(out: Path, **k):
 
 def log(out: Path) -> list[dict]:
     """The metrics without what may differ between equal runs: times, and the library's own copy with its times."""
-    return [{k: v for k, v in r.items() if k not in ("clock", "seconds", "library")}
+    return [{k: v for k, v in r.items() if k not in ("clock", "raw", "seconds", "library")}
             for r in G.read_jsonl(out / "metrics.jsonl")]
 
 
@@ -349,6 +350,19 @@ def test_a_stop_is_saved_with_the_whole_row_of_the_log_and_outlives_the_resume(t
     run(out, steps=2, resume=True)
     assert [s["step"] for s in G.read_jsonl(out / "stops.jsonl")] == [1, 1] and len(log(out)) == 2
     assert G.read_jsonl(out / "stops.jsonl")[0]["metrics"] == row  # in the log itself the step counts once
+
+
+def test_step_times_do_not_follow_the_normal_clock(tmp_path, monkeypatch):
+    began, calls = time.time(), []
+    monkeypatch.setattr(G.time, "time", lambda: calls.append(1) or began - 100 * len(calls))  # it jumps back
+    run(tmp_path / "x", steps=2)
+    rows = G.read_jsonl(tmp_path / "x/metrics.jsonl")
+    assert calls and all(0 < r["seconds"] < 60 for r in rows) and 0 < rows[1]["raw"] - rows[0]["raw"] < 60
+    assert 0 < G.mean_step_seconds(rows, 1) < 60
+    rows = [{"step": n, "clock": 1e9 + 18.0 * n - (30 if n > 7 else 0), "raw": 5.0 + 18.0 * n} for n in range(1, 11)]
+    assert G.mean_step_seconds(rows, 5) == pytest.approx(18.0)
+    before = time.clock_gettime(time.CLOCK_MONOTONIC_RAW)
+    assert before <= G.raw_clock() <= time.clock_gettime(time.CLOCK_MONOTONIC_RAW)
 
 
 def test_a_stop_is_saved_before_the_row_of_the_log_and_goes_to_the_file_that_the_caller_names(tmp_path, monkeypatch):

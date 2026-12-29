@@ -93,6 +93,12 @@ def foreign_switches(environ: dict) -> list[str]:
     return sorted(k for k, v in environ.items() if k.startswith(prefixes) and SETTINGS["env"].get(k) != v)
 
 
+def raw_clock() -> float:
+    """For durations, within one process. On this WSL machine the normal clock jumps back by up to 2 s and
+    time.monotonic() runs about 7% too fast; this clock agrees with a stopwatch."""
+    return time.clock_gettime(time.CLOCK_MONOTONIC_RAW)
+
+
 class StopAndAsk(Exception):
     """The run must not go on before the owner has looked at it."""
 
@@ -112,6 +118,20 @@ def save_stop(file: Path, out: Path, kind: str, step: int, why: str, row: dict |
         f.flush()
         os.fsync(f.fileno())
     return StopAndAsk(f"step {step}: {why}")
+
+
+def stop_reasons(row: dict, vllm: bool = True, probe: bool = False) -> dict[str, str]:
+    """Why a run has to stop after the step of this row of the log, by kind. Also read by scripts/m7_grpo.py."""
+    found, limit = {}, SETTINGS["max_logp_gap"]
+    gap = (row.get("library") or {}).get(LOGP_GAP)
+    if not probe and (row.get("kl") or row.get("reference_passes")):
+        found["KL"] = "a KL term or a reference pass appeared although beta is 0"
+    if vllm and not (gap is not None and gap <= limit):
+        found["log-probability"] = (
+            "the log-probabilities of the engine and of the trainer are "
+            f"{gap if gap is None else round(gap, 4)} apart on average, the limit is {limit}. "
+            "The engine may not have the trainer's weights")
+    return found
 
 
 # --- one run ----------------------------------------------------------------------------------------------------------
@@ -632,7 +652,7 @@ def make_trainer(model, tokenizer, rows: list[dict], rewards: list, graphs: dict
                 if self.problems:
                     raise RuntimeError(f"the state after the resume differs from the checkpoint: {self.problems[:5]}")
                 trainer.loaded_exactly = True
-            self.began = time.time()
+            self.began = raw_clock()
 
         def on_pre_optimizer_step(self, a, state, control, **k):
             # Unsloth computes the loss in float16 when it does not notice bf16. The loss then looks the same, but
@@ -641,7 +661,7 @@ def make_trainer(model, tokenizer, rows: list[dict], rewards: list, graphs: dict
                 raise RuntimeError(f"the loss was computed in {trainer._autocast_dtype}, not in bf16")
 
         def on_step_end(self, a, state, control, **k):
-            self.seconds = time.time() - self.began
+            self.seconds = raw_clock() - self.began
             # Weights that are not finite stay so: the last-step model is already known, and the engine cannot sample.
             trainer.diverged = not finite(trainer.model)
             if trainer.diverged or (stop_at and state.global_step >= stop_at):
@@ -651,7 +671,8 @@ def make_trainer(model, tokenizer, rows: list[dict], rewards: list, graphs: dict
             if "loss" not in (logs or {}):
                 return
             logs = dict(logs)
-            row = {"step": state.global_step, "clock": time.time(), "seconds": self.seconds, "loss": logs.pop("loss"),
+            row = {"step": state.global_step, "clock": time.time(), "raw": raw_clock(), "seconds": self.seconds,
+                   "loss": logs.pop("loss"),
                    "grad_norm": logs.pop("grad_norm", None), "lr": logs.pop("learning_rate"),
                    "kl": logs.pop("kl", None), "reference_passes": trainer.reference_passes,
                    "missing_gold": ontology.missing_gold_count()}
@@ -660,14 +681,7 @@ def make_trainer(model, tokenizer, rows: list[dict], rewards: list, graphs: dict
                 row["entropy"] = logs.get("entropy")
             row["library"] = {k: v for k, v in logs.items() if isinstance(v, int | float)}
             # Both stops come before this step is saved, so a run that goes on starts from weights from before it.
-            wrong, gap, limit = {}, row["library"].get(LOGP_GAP), SETTINGS["max_logp_gap"]
-            if not probe and (row["kl"] or row["reference_passes"]):
-                wrong["KL"] = "a KL term or a reference pass appeared although beta is 0"
-            if a.use_vllm and a.vllm_importance_sampling_correction and not (gap is not None and gap <= limit):
-                wrong["log-probability"] = (
-                    "the log-probabilities of the engine and of the trainer are "
-                    f"{gap if gap is None else round(gap, 4)} apart on average, the limit is {limit}. "
-                    "The engine may not have the trainer's weights")
+            wrong = stop_reasons(row, a.use_vllm and a.vllm_importance_sampling_correction, probe)
             found = [save_stop(stops, out, kind, state.global_step, why, row) for kind, why in wrong.items()]
             with (out / "metrics.jsonl").open("a") as f:
                 f.write(json.dumps(row) + "\n")
@@ -818,6 +832,6 @@ def resume_report(start: Path, straight: Path, repeat: Path, resumed: Path, at: 
 
 
 def mean_step_seconds(metrics: list[dict], skip: int) -> float:
-    """Wall-clock time per step, saving and logging included; the first `skip` steps are the warm-up."""
-    clock = {r["step"]: r["clock"] for r in metrics}
+    """Time per step of one process, saving and logging included; the first `skip` steps are the warm-up."""
+    clock = {r["step"]: r["raw"] for r in metrics}
     return (clock[max(clock)] - clock[skip]) / (max(clock) - skip)

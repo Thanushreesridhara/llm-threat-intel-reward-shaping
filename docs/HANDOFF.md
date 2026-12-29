@@ -1,23 +1,22 @@
 # Handoff for a new chat (2026-12-29, evening)
 
-Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last rows of `DECISIONS.md` (D84 to D102), `reports/M6.md`, `reports/M7_plan.md`, `reports/M7_code.md`.
+Read in this order: `CLAUDE.md`, `docs/BRIEF.md` (local, git-ignored), the last rows of `DECISIONS.md` (D84 to the end), `reports/M6.md`, `reports/M7_plan.md`, `reports/M7_code.md`.
 
 ## Where the project stands
 - **M0 to M4: done.** M4 is frozen (tag `m4-freeze`, on the remote too). The backup of the ID lists is in the `backups` folder of the home directory, on the same disk as the repository.
 - **M5: closed with an exception (D84).** v2.4 **failed the 100-trace audit. Never write that it passed.**
 - **M6: Model A is the v2.4 model with seed 42 (owner, D99).** GRPO training samples at temperature 0.6 in all arms. The quote set is more accurate but gives fewer prompts with both right and wrong answers, and the quote model **failed the test at temperature 1.0 (D95)**; no exception was made. The costs of v2.4 are in D99. Its false relations concern parent and child IDs, which arm C rewards, so **false relations are reported per arm.**
-- **M7: the plan is approved (D91, D99). Nothing has been trained.** The GRPO code is tested on the CPU (`reports/M7_code.md`); its GPU checks have not run. The pruning rollouts are done and pass the checks of the plan (D102). The pool is not fixed.
+- **M7: the plan is approved (D91, D99). Nothing has been trained.** The GRPO code is tested on the CPU (`reports/M7_code.md`); its GPU checks come next. **The pool is frozen (D103):** 4,308 prompts, R even, no B''.
 
 ## Pruning rollouts (D99, D100)
 - **Done: all 12 of 12 blocks are saved** (5,987 prompts x 8 answers, finished at 19:22 on 2026-12-25). `outputs/m7/prune/grpo-train.jsonl`, SHA-256 `b5fdd2a5…`, only on this disk.
 - **Nothing is left to resume.** If the file were lost, this command makes the rollouts again, and after a stop it goes on from the saved blocks. If the file is there, it does nothing:
   `nohup setsid bash scripts/m7_prune.sh >> logs/m7_prune.log 2>&1 &`
 - **The checks of the plan, section 3, are done and pass (D102):** 4,308 prompts kept, R in the even version, B'' does not run (0.994). To see them again, CPU, writes nothing: `.venv/bin/python scripts/m7_pool.py outputs/m7/prune --model-a D101`
-- **Next step:** the owner's decision on fixing the pool (see "Next work").
-- **The pool is not to be fixed yet.** That waits for the owner's go. The reviewer's recheck is done and its findings on `scripts/m7_pool.py` are fixed.
+- **The pool is frozen (D103, 2026-12-29).** `outputs/m7/grpo_pool.json` and `outputs/m7/control_r.json` are read-only and only on this disk; their hashes are in `data/manifests/m7_grpo_pool.json`.
 
 ## Waiting for the owner
-1. The short approval rows in the fixed form that the M7 scripts accept (`reports/M7_code.md`, section 1). Only the owner gives them. The one for Model A is there (D101) and approves nothing else. SFT-choice has been used twice. A third use needs the owner's word again.
+1. The short approval rows in the fixed form that the M7 scripts accept (`reports/M7_code.md`, section 1). Only the owner gives them. Those for Model A (D101) and for the pool (D103) are there and approve nothing else. **Any later owner row that names one of these numbers suspends it.** `| Dnn | STOP M7 | Owner |` stops everything until `| Dnn | RESUME M7 | Owner |`. SFT-choice has been used twice. A third use needs the owner's word again.
 2. The go for GRPO training, after M6 is accepted.
 3. Before M10: which examples B2 gets on the holdout (`reports/M7_plan.md`, section 10).
 
@@ -35,8 +34,8 @@ The gradients of the float16 check in `outputs/m6/precision` (7.8 GB) can be del
 ## Next work
 1. Done: the pruning rollouts and the checks of section 3 (D102).
 2. Done: the reviewer's recheck of the M7 code (`reports/M7_review.md`, last section).
-3. Done on 2026-12-29, tests first: the six points that the owner named after it (`reports/M7_code.md`, section 2). A stop for the log-probability gap or a KL error is saved and blocks everything until the owner's row for that run and step is there. Changed conditions need a row with both hashes and the reason, and **every M7 report has to list each such change** (none so far). The fixes themselves have not been rechecked.
-4. The owner decides on fixing the pool.
+3. Done on 2026-12-29, tests first: the six points that the owner named after it (`reports/M7_code.md`, section 2). A stop for the log-probability gap or a KL error is saved and blocks everything until the owner's row for that run and step is there. Changed conditions need a row with both hashes and the reason, and **every M7 report has to list each such change** (none so far). The recheck of these fixes found gaps in two; they and the clock of the step times are fixed too (section 2, second recheck).
+4. Done: the pool is frozen. Next: the GPU checks and the timing run, then the owner's go for seed 42.
 5. Before M10: a separate script for the false relations per arm (D99), outside the hashed training code.
 6. `reports/M7_code.md`, section 1, lists every later step, its command and the owner's row that the scripts look for in `DECISIONS.md`. Use one GPU job at a time.
 

@@ -1,8 +1,8 @@
 # M7 code: what is tested, and what still needs the GPU
 
-Date: 2026-12-29, fourth version, after the recheck of `5154a5f`. **The code for all of M7 is written and tested on the CPU: the GRPO runs, the check after seed 42, the go or no-go on Dev-Accept, and one script that runs everything in order. The GPU was not used, nothing was trained, and no arm has run on a real prompt.** The code follows the approved plan ([M7_plan.md](M7_plan.md), D91).
+Date: 2026-12-29, fifth version, after the second recheck (of `74bc1ba`). **The code for all of M7 is written and tested on the CPU: the GRPO runs, the check after seed 42, the go or no-go on Dev-Accept, and one script that runs everything in order. The GPU was not used, nothing was trained, and no arm has run on a real prompt.** The code follows the approved plan ([M7_plan.md](M7_plan.md), D91).
 
-**It cannot start yet.** The owner has settled Model A (v2.4, seed 42) and the training temperature (0.6 in all arms), D99. The pruning rollouts are done and pass the checks (D102). There are no frozen prompts yet, so every script refuses.
+**The training cannot start yet.** Model A (v2.4, seed 42) and the training temperature (0.6 in all arms) are settled (D99), and the pool is frozen (D103): 4,308 prompts, R in the even version, no B''. The GPU checks come next. The runs need their own go.
 
 **Changed conditions and stops that the owner has let pass: none so far.** Every report on M7 has to have this line and list each of them. `scripts/m7_all.py --status` prints them.
 
@@ -18,14 +18,16 @@ Changed after the second version (`56a72f9`):
 - C1 is left out of the 95% rule (D97), in `4ef85da`.
 - **The six findings of the review are fixed** (`5154a5f`).
 
-**Changed after the third version, on 2026-12-29:** the six points that the owner named after the reviewer's recheck are fixed. Section 2 says what was wrong and what happens now. The GPU was not used, and I wrote no approval row.
+**Changed after the third version, on 2026-12-29:** the six points that the owner named after the reviewer's recheck are fixed (fourth version, `74bc1ba`). The reviewer then found gaps in two of these fixes and advised another clock. Those three points are fixed in this fifth version. Section 2 has both.
 
 ## 1. What has to happen, in order
 Each text in quotes needs a committed row of its own in `DECISIONS.md`, in exactly this form, with its own number and nothing added:
 
 `| Dnn | APPROVED: go for the M7 GRPO runs | Owner |`
 
-**A later row takes it back** if it withdraws the approval by its number or its words. If that is unclear, it counts as withdrawn, and the scripts stop and ask. A new row with a new number approves it again. The M7 scripts check this and refuse otherwise; the refusal shows the row that is needed. `run_eval.py` (step 2) has no such check.
+**A later row suspends it.** Any later row of the owner that names the approval by its number, or by exactly its words, is enough, whatever else it says. Only a row that is itself an approval in the fixed form is not. A new row with a new number approves it again. The M7 scripts check this and refuse otherwise; the refusal shows the row that is needed. `run_eval.py` (step 2) has no such check.
+
+**To stop everything:** `| Dnn | STOP M7 | Owner |`. Nothing in M7 starts until a later row `| Dnn | RESUME M7 | Owner |` is committed. A step that is already running goes on to its end.
 
 **After a stop, M7 goes on only with a row for exactly that case.** The scripts print the row with all names and hashes filled in:
 
@@ -56,6 +58,17 @@ The go for the runs can wait until the timing run has shown how long they take. 
 `scripts/m7_all.py --status` shows every open question with the row that it needs, every stop and change that the owner has let pass, what is done, what is running or comes next, and the GPU hours left. It starts nothing.
 
 ## 2. What the reviews found, and what happens now
+### The second recheck, of `74bc1ba` (fixed on 2026-12-29)
+The tests came first again: 53 test cases failed on the code of `74bc1ba`. The reviewer's text was given in the chat and is not in `M7_review.md`.
+
+| | What was wrong | What happens now |
+|---|---|---|
+| 1 | The stops were read only from `stops.jsonl`. With that file deleted or emptied, a run finished without a row, and a stopped GPU check passed. With another step or run in the file, a row for the wrong one was enough. | The scripts also read the logs of all runs and GPU checks: `metrics.jsonl`, `metrics.redone.jsonl` and the kept `.broken` folders. A gap above the limit, a missing gap value or a KL error without a stop for the same run, kind and step blocks like a saved stop. **The row has to name what the log says.** `--status` says that the file has no stop for it. A log that cannot be read blocks too. |
+| 2 | Withdrawals were found by a list of words. 68 of 73 wordings that the reviewer chose to find gaps left the approval standing, for example "Ignore D110". | The list is gone. See "Withdrawals" below. |
+| 3 | Step times came from the normal clock, which jumps on this computer. The reviewer measured that `time.monotonic()` would be worse: about 7% too fast. | Step times and the training time use `CLOCK_MONOTONIC_RAW`, which agrees with a stopwatch. The normal time stays in the log for reading. |
+
+**What the comparison cannot see:** if both the file of stops and the row in the log are deleted, nothing is left to compare.
+
 ### The recheck of `5154a5f` (fixed on 2026-12-29)
 This time the tests came first. For each point at least one test failed on the code of `333a087` because of what the code did. One further test of point 1 failed there only because it uses a new argument.
 
@@ -68,14 +81,16 @@ This time the tests came first. For each point at least one test failed on the c
 | 5 | After a change of the conditions there was no way to go on, not even with the owner's word. | The stop stays. One row lets M7 go on, with the old hash, the new hash and the reason. See "Changed conditions" below. |
 | 6 | `m7_pool.py` also took rollouts with the old seed 42. | It takes only 1000, the seed that D100 fixed. The seed goes into the manifest as well. |
 
-**Withdrawals.** An approval is cancelled by a later row that
-- names it, by number (also within "D103 to D106") or by its words, together with a word such as withdrawn, revoked, cancelled, no longer valid or on hold, whoever wrote the row;
-- is the owner's and names it with a "not", "stop", "wait", "until" or the like;
-- is the owner's and withdraws something without saying clearly what.
+**Withdrawals** (as of the second recheck). An approval is suspended by any later row of the owner that names it, by number (also within "D103 to D106" or "D103, 104") or by exactly its words. What the row says about it does not matter. An approval in the fixed form is the only exception.
 
-It also counts if it is saved in `DECISIONS.md` but not committed yet, and if the approval's own row was changed or its number is used twice. If the approval of the freeze or of Model A is taken back while M7 runs, M7 stops as well. A step that is already running is not interrupted.
+- **What counts as a row of the owner:** "Owner" in the last cell, or "(owner" in the text, the two ways in which the log marks them. A line outside the table counts too.
+- **A row of Claude suspends nothing,** also if it reports that the owner withdrew something. Before, such a row counted. D102 shows why it cannot: it reports on the rollouts, names D101 and mentions the owner.
+- **For everyone who writes rows:** a row of the owner that only mentions an approval suspends it too. So leave the numbers of standing approvals out of such rows.
+- **An approval "of a withdrawal" does not suspend anything,** because it has the fixed form. Write the withdrawal as a plain row.
 
-*How often is this a false alarm?* I tried the rule on the real log: 21 of 96 mentions of an earlier decision would have cancelled it, about half of them real replacements. I narrowed the rule after seeing these rows, so the figure is in-sample. The price of a false alarm is one more row of the owner. D101 stands.
+It also counts if it is saved in `DECISIONS.md` but not committed yet, and if the approval's own row was changed or its number is used twice. If the approval of the freeze or of Model A is suspended while M7 runs, M7 stops as well. A step that is already running is not interrupted. D101 and D103 stand.
+
+**STOP M7** is read generously: a cell of any row that begins with these words, in capitals or not, or a row of the owner that has them anywhere, also if it is not committed yet. **RESUME M7** counts only in the exact form, committed, with a number of its own. It does not bring back an approval that was suspended by its number.
 
 **Changed conditions.** The hash covers the training code, the packages, the settings, the prompts, R's credit file, Model A and the sampling. After an approved change:
 - **The GPU checks run again** under the new conditions. Finished runs stay as they are.
@@ -101,12 +116,12 @@ Every finding has tests that fail on the old code (`4ef85da`) and pass now. The 
 - **Crashes.** A crashed run is resumed at once from its last checkpoint, as long as it gets on. After two crashes at the same point the script stops.
 - **Approvals.** Every step checks its own approval and its place in the order. The script only hands the decision on and has no way around the check.
 - **It waits** while the GPU is in use, or while code of M7 is changed but not committed.
-- **It stops and asks** (exit code 3, and it does not try again) if the conditions differ from those of an earlier run, if weights are not finite, if engine and trainer are too far apart, if a KL error appears, if an approval was taken back, if two equal runs drift more than 50%, or if no arm has moved. **Started again, it stops at once until the owner's row is there.** If several questions are open, it names them all. Two cases have no such row, as before: if no arm has moved, or if two equal runs drift too far, the owner has to decide what happens to the plan.
+- **It stops and asks** (exit code 3, and it does not try again) if the conditions differ from those of an earlier run, if weights are not finite, if engine and trainer are too far apart, if a KL error appears, if an approval was suspended, if STOP M7 stands, if two equal runs drift more than 50%, or if no arm has moved. **Started again, it stops at once until the owner's row is there.** If several questions are open, it names them all. Two cases have no such row, as before: if no arm has moved, or if two equal runs drift too far, the owner has to decide what happens to the plan.
 
 **What this means for other work during M7:** a change under `src/`, or in the M7 scripts, `run_eval.py`, `open_pools.py` or `m4_counts.py`, that is left uncommitted holds up the next step. Once it is committed it stops M7 until the owner's row for changed conditions is there, if it is part of the code hash. That now includes `run_eval.py`, `open_pools.py` and `m4_counts.py`.
 
 ## 4. Tested on the CPU
-**The full test suite passes: 634 tests in one run, 183 of them for M7.** The M7 tests use a tiny random model, made-up prompts and stand-ins for the vLLM engine and the GPU meter.
+**The full test suite passes: 653 tests, run in two halves at the same time, 216 of them in the M7 files.** The M7 tests use a tiny random model, made-up prompts and stand-ins for the vLLM engine and the GPU meter.
 
 | Requirement | What the tests show |
 |---|---|
@@ -120,7 +135,8 @@ Every finding has tests that fail on the old code (`4ef85da`) and pass now. The 
 | Refusals | No start without a committed approval in the fixed form, with uncommitted code, with a busy GPU, before the GPU checks have passed, or out of the planned order. The same for every step that is started by hand. A finished run cannot be started again. |
 | Equal conditions | After a change of any single condition nothing starts, neither through `m7_all.py` nor by hand. Ten rows with a wrong or missing hash, or without a proper reason, do not help; the right one does. A run that crashed in step 3 goes on under approved new conditions and keeps the old ones on record. |
 | Stops | A stop in a GPU check and one in a run block every command. Rows for another step or another run do not help. A second stop at the same step needs a second row. The rows with the gap are kept. |
-| Withdrawals | 27 ways of taking an approval back count, and 18 rows about something else do not, for example a refusal of another step. |
+| Withdrawals | 28 rows of the owner that name an approval suspend it, 8 other rows do not. 8 ways of writing STOP M7 stop everything, and 9 rows that only resemble RESUME M7 do not lift it. |
+| Stops against the logs | For both kinds, runs, GPU checks and kept folders: without the file, with an empty one, and with another step, run or kind in it, M7 asks for the row that the log calls for. |
 | Resume limit | 15 pairs of drift and gap around the limits. |
 | The engine has the present weights | A stand-in engine that keeps the first weights passes the old limit on the gap and fails the new check, with TRL's trainer and with Unsloth's. |
 | Log of section 7 of the plan | Every field is present in every step. |
@@ -136,6 +152,8 @@ Every finding has tests that fail on the old code (`4ef85da`) and pass now. The 
 - **One test of another chat had to change:** `tests/test_open_pool_eval.py` made its rollouts with seed 42 and expected `m7_pool.py` to take them. It now uses the seed of D100, one line.
 - **On 2026-12-25 the first full run had 12 failures, all in M7 tests.** The cause was the tests: other test files had left a counter and an environment variable behind in the same process. Earlier I had run the M7 files and the other files separately, so I had not seen it. The M7 tests now reset both. No M7 script was changed for this.
 - **A stand-in was too simple.** The engine of the tests invented its log-probabilities. It now works them out from the weights that it was given. One expected value in the beta-0 test, the change of the loss at beta 0.02, went from above 0.1 to above 0.01 because of this (it is 0.03; the limit in the code itself is 0.0001).
+
+- **For the three fixes of the second recheck I put in 19 errors, and 18 were caught.** The 19th removed a check for STOP M7 that a second check repeats, so nothing changed.
 
 ## 5. Still needs the GPU
 Step 5 runs these checks on the real model first and prints PASS or FAIL for each. No training run can start before all have passed.
@@ -168,7 +186,11 @@ The resume test cannot ask for identical weights: on this GPU two equal calls gi
 - **The script stops before seed 42 too,** because the number of seeds has to be committed first.
 - **Changed code holds up or stops M7,** as section 3 says. While M7 runs, no other chat may edit `src/` or the M7 scripts.
 
-**My choices about the fixes of 2026-12-29, for the owner to confirm:**
+**My choices about the fixes of the second recheck, for the owner to confirm:**
+- **An approval is also suspended by exactly its words,** not only by its number.
+- **A fault that only the log shows can be approved** with the usual row for that run and step. Otherwise nobody could go on after the file is lost.
+
+**My choices about the first fixes of 2026-12-29, for the owner to confirm:**
 - **An approval after a stop does not raise the limit.** The run goes on from its last checkpoint and does the step again. If the gap is above 0.05 again, it stops again and needs a new row. If the cause does not go away, only changed code or a changed limit helps, and that is a change of the conditions. **To look at before approving:** the checkpoint can contain earlier steps with a gap just under the limit. Their values are in `metrics.jsonl` of the run.
 - **A KL error is saved and blocks in the same way.** The owner asked for "stop and ask"; without the saved stop, a restart would have gone on.
 - **A step in the name of a KL stop can be 0:** the error was found before the first step.
@@ -196,9 +218,10 @@ The resume test cannot ask for identical weights: on this GPU two equal calls gi
 - **After any change** of code, settings, packages or prompts, the GPU checks have to run again.
 
 ## 8. Open
-- **The fixes of 2026-12-29 have not been rechecked by the reviewer.** They change the hashed training code, so a recheck fits best before the GPU checks.
-- **The approvals of section 1.** Only the one for Model A stands in the fixed form (D101). It approves nothing else.
-- **The pool is not frozen.** It waits for the owner's go. The reviewer has tested the approval check and the check of the rollout settings in `scripts/m7_pool.py`; both findings (points 3 and 6) are fixed, and the fixes themselves have not been rechecked.
+- **The three fixes of the fifth version have not been rechecked by the reviewer.** The first six have; the gaps found there are these three.
+- **Not noticed (reviewer):** committed changes to `src/ctirl/eval/stats.py`, `scripts/m7_accept.py` and the rule of the go or no-go, because they are outside the hash. They affect the evaluation, not the training. The owner did not ask for a change here.
+- **The go for the GRPO runs.** The owner gives it separately.
+- **The hash of `m7_pool.py` in the frozen manifest is that of `74bc1ba`,** the version that froze the pool. The fifth version changed only how approvals are read, not which prompts are kept.
 - **A separate script for the false relations per arm (D99)**, outside the hashed training code, needed before M10. No M7 script computes them yet. They are reported only after the last training run.
 
 ## 9. Files and SHA-256
@@ -215,12 +238,12 @@ Before that, the first one was `35dc621cd3c9faebc38dd8af2d08ed585e8915d5a64b9721
 
 | File | What it does | SHA-256 |
 |---|---|---|
-| `src/ctirl/train/grpo.py` | settings, arms, prompt order, log, trainer, tests of beta 0, resume and engine | `6d19bc20898a619ff529cc3b3993adbea5f0aa794fb816c38d636ff286277ed7` |
-| `scripts/m7_pool.py` | checks on the rollouts, freeze, rewards of each arm | `39835fbe3ed5ad95ab5fdb68719f21d2a958213b2b2e32b35d8c781d7e438d9e` |
-| `scripts/m7_grpo.py` | order and checks before every step, GPU checks, seed rule, runs, Dev-Select | `38f603634fb0ada1856c09fb65bbe46596a9bcc6ab840a120f07baef2c86e8fd` |
+| `src/ctirl/train/grpo.py` | settings, arms, prompt order, log, trainer, tests of beta 0, resume and engine | `f4784cd67decd554b115b27a1c4eb5c7219375ab19113a58ab30a037f223af93` |
+| `scripts/m7_pool.py` | checks on the rollouts, freeze, rewards of each arm | `dc63757231fb70406ec59dd3c5d9c26c3c95d94fe12db692bb5baa7b86b80e74` |
+| `scripts/m7_grpo.py` | order and checks before every step, GPU checks, seed rule, runs, Dev-Select | `85ad5bc7c6d930e53d19f08f832008e13ab4e9d042e54abe36a02ffeeac02a04` |
 | `scripts/m7_moved.py` | moved or not moved | `705925d38f5f9459450f710a339659dddb252d606d6c58817dca9d38eb1554a4` |
 | `scripts/m7_accept.py` | go or no-go on Dev-Accept | `03ac337a66ea2db2ce444cd154f1536827fc7b32798cca7b51a38195f430020f` |
-| `scripts/m7_all.py` | everything in order | `8edd883551d9fd884e908889d39c97572d549ecb9f91dacba825ae5e2e45eb56` |
+| `scripts/m7_all.py` | everything in order | `7930be5b1bf760789027d7c939fc212d703a5acc772ec39fd014edeb9338b77d` |
 | `scripts/m7_smoke.sh` | the GPU checks and the timing run | `2a1083b7a951d27190f9cbbdeeab73d6595eb54e06be2602fc4052e8a45d816e` |
 
 Tests: `tests/test_m7_grpo.py`, `test_m7_pool.py`, `test_m7_moved.py`, `test_m7_runs.py`, `test_m7_accept.py`, `test_m7_all.py`, `test_m7_unsloth.py`, with the stand-ins in `tests/tiny_grpo.py`, `tests/tiny_plan.py` and `tests/tiny_world.py`. The scoring, the parsers and the credits of B', B'' and C are unchanged.

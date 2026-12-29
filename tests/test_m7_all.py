@@ -17,7 +17,7 @@ from types import SimpleNamespace
 
 import pytest
 import tiny_world
-from tiny_plan import approval, saved, stop, wanted
+from tiny_plan import approval, logged, saved, stop, wanted
 
 import m7_accept as A  # isort: skip  # tiny_world has added scripts/ to the path
 import m7_all as Y  # isort: skip
@@ -335,6 +335,88 @@ def test_a_file_of_stops_that_cannot_be_read_stops_too(plan, capsys):
         assert Y.main(["--status"]) == 0 and ("stops.jsonl" in capsys.readouterr().out) is bool(text)
 
 
+def asks(plan, capsys) -> list[str]:
+    capsys.readouterr()
+    plan.started.clear()
+    assert Y.main(RUN) == 3 and not plan.started
+    return wanted(capsys.readouterr().out)
+
+
+@pytest.mark.parametrize("file", ["metrics.jsonl", "metrics.redone.jsonl"])
+@pytest.mark.parametrize("run", ["runs/C_42", "smoke/0123456789ab/engine", "smoke/0123456789ab/engine.broken-1767030000"])
+@pytest.mark.parametrize("kind", ["log-probability", "KL"])
+def test_a_fault_in_the_log_of_a_run_blocks_also_if_the_file_of_stops_is_gone_or_names_something_else(plan, capsys, file, run, kind):
+    ready(plan)
+    logged(plan.root, run, 6, "", file)
+    logged(plan.root, run, 7, kind, file)
+    path = run.split(".broken")[0]
+    name = "C_42" if path.startswith("runs") else "GPU check engine"
+    words = f"go on with M7 after the {kind} stop in {name} at step 7"
+    stops = X.OUT / "stops.jsonl"
+    assert asks(plan, capsys) == [words]  # there is no file
+    stops.write_text("")
+    assert asks(plan, capsys) == [words]
+    assert Y.main(["--status"]) == 0 and "stops.jsonl" in (shown := capsys.readouterr().out) and "OPEN" in shown
+    other = "KL" if kind != "KL" else "log-probability"
+    for wrong in ((path, 8, kind), (path.replace("C_42", "R_42").replace("engine", "timing"), 7, kind), (path, 7, other)):
+        stops.unlink()
+        stop(plan.root, *wrong)
+        found = asks(plan, capsys)
+        assert len(found) == 2 and words in found  # the row for what the file says is not enough
+    stops.unlink()
+    stop(plan.root, path, 7, kind)
+    assert asks(plan, capsys) == [words]  # one stop, one row
+    decide(plan, approval("D30", words))
+    assert Y.main(RUN) == 0 and plan.started
+    stops.unlink()  # the owner has named this run and this step, so nothing new is open, but it stays visible
+    capsys.readouterr()
+    assert Y.main(["--status"]) == 0
+    shown = capsys.readouterr().out
+    assert "OPEN" not in shown and "D30" in shown and "step 7" in shown and "stops.jsonl" in shown
+
+
+def test_two_faults_at_the_same_step_need_two_rows_also_from_the_logs_alone(plan, capsys):
+    ready(plan)
+    for file, clock in (("metrics.redone.jsonl", 1.0), ("metrics.jsonl", 2.0), ("metrics.jsonl", 1.0)):  # the last one: a crash while the row was moved left it in both
+        logged(plan.root, "runs/C_42", 7, file=file, clock=clock)
+    stop(plan.root, "runs/C_42", 7)
+    words = "go on with M7 after the log-probability stop in C_42 at step 7"
+    assert asks(plan, capsys) == [words, words + ", time 2"]
+
+
+def test_the_log_of_a_run_without_a_gap_value_blocks_and_that_of_the_beta_test_does_not(plan, capsys):
+    ready(plan)
+    write(X.OUT, "smoke/0123456789ab/beta0/metrics.jsonl", json.dumps({"step": 1, "kl": 0.1, "reference_passes": 1, "library": {G.LOGP_GAP: 0.01}}) + "\n")  # part 2 scores a reference on purpose
+    assert X.stop_and_ask(P.load_manifest(plan.root)) is None
+    for n, library in enumerate(({}, {G.LOGP_GAP: float("nan")})):
+        write(X.OUT, "runs/C_42/metrics.jsonl", json.dumps({"step": n, "kl": None, "reference_passes": 0, "library": library}) + "\n")
+        assert asks(plan, capsys) == [f"go on with M7 after the log-probability stop in C_42 at step {n}"]
+
+
+def test_a_log_that_cannot_be_read_blocks(plan, capsys):
+    ready(plan)
+    write(X.OUT, "runs/C_42/metrics.jsonl", '{"step": 1\n{"step": 2}\n')
+    assert asks(plan, capsys) == [] and Y.main(["--status"]) == 0 and "cannot be read" in capsys.readouterr().out
+
+
+def test_stop_m7_stops_the_runner_before_every_step_and_resume_m7_lets_it_go_on(plan, capsys):
+    ready(plan)
+    inner = plan.work
+
+    def work(words):
+        if "train" in words and "C" in words:
+            write(plan.root, "DECISIONS.md", "| D50 | STOP M7 | Owner |\n")  # written while C is training
+        return inner(words)
+
+    plan.work = work
+    assert Y.main(RUN) == 3 and names(plan.started) == [*seed(42, "Bp"), "train C 42"]
+    assert "STOP AND ASK: " in (shown := capsys.readouterr().out) and "| Dnn | RESUME M7 | Owner |" in shown
+    assert Y.main(["--status"]) == 0 and "OPEN: " in (shown := capsys.readouterr().out) and "RESUME M7" in shown
+    decide(plan, "| D51 | RESUME M7 | Owner |")
+    plan.work = inner
+    assert Y.main(RUN) == 0
+
+
 def test_every_open_question_is_named_at_once(plan, capsys):
     ready(plan)
     stop(plan.root, "runs/C_42", 7)
@@ -641,6 +723,11 @@ def test_a_gap_in_one_step_stops_the_runner_and_starting_it_again_does_not_get_p
     assert files == {f: f.read_bytes() for f in folder.rglob("*") if f.is_file()} and not (X.OUT / "runs/R_42").exists()  # nothing has moved
     capsys.readouterr()
     assert Y.main(["--status"]) == 0 and wanted(capsys.readouterr().out) == words
+    stops, body = X.OUT / "stops.jsonl", (X.OUT / "stops.jsonl").read_text()
+    for changed in ("", body.replace('"step": 3', '"step": 2', 1), body.replace("runs/C_42", "runs/R_42", 1)):  # the cases of the second recheck
+        stops.write_text(changed)
+        assert Y.main(RUN) == 3 and words[0] in wanted(capsys.readouterr().out) and not (X.OUT / "runs/R_42").exists()
+    stops.write_text(body)
     write(small, "DECISIONS.md", (small / "DECISIONS.md").read_text() + approval("D7", words[0]) + "\n")
     commit(small, "DECISIONS.md")
     assert Y.main(RUN) == 0
