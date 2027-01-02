@@ -2,7 +2,7 @@
 
 Added after each finished seed. Runs under the go D110, code hash and conditions as in `reports/M7_gpu_checks.md`. No scores are shown here, and none were looked at.
 
-**Finished: 24 of 32 runs.** Stops: 0.
+**Finished: 27 of 32 runs.** Stops: 0.
 
 Resumed: how often the run went on from a checkpoint after a crash or restart. Answers: those logged in training.
 
@@ -32,3 +32,6 @@ Resumed: how often the run went on from a checkpoint after a crash or restart. A
 | Bp_555 | 500 | 24000 | 0 | `2d570e85434c` | `ebbb51166071a99366cb01fda887121e0f3e5290575d0638b97b1acbe4f31d8e` | `7237b61c252543aa903279a1c4981a4ad2ee5f95f6e9c952dff8e06cc09ba314` | `0cd403c614576890500ad7a546eb262371e1fe4c63c0582a7060218d17e2fde5` |
 | C_555 | 500 | 24000 | 0 | `2d570e85434c` | `710a34816f941b89b5d76f6f10f121ad1a114b2d74dfacab3e85ad7ae5c51759` | `f1555e356d90c4082ed29986510180f06ec5f2305b4d3d9049f1bdcf8cbb08d6` | `a6485be93ce9e89ca041e0d23b6efd40034a58208913ac13b342334b35b5dfec` |
 | R_555 | 500 | 24000 | 0 | `2d570e85434c` | `c0beddc7f68a506e3969822cc5e3d60973ca22c0690d5fb34d93c1b645ecf618` | `ad9589a54e89aeac380cf4e6152c1c0676554d4771811dbfb468f85ecbd9d23b` | `e7bbe1a008d3ef5383d56ea331822e4ef89fc4b5d2893952f0412ed1bff9ec82` |
+| Bp_3407 | 500 | 24000 | 0 | `2d570e85434c` | `8e59ea1c4da3b1c400620f4f7293a72515e6db8a36c4c76b21b7d51c4d88b435` | `dc4d9d2af37c0e89e1a24aab52087c1000b3f183e94b7ed10e4aeddab4c9d10c` | `a98108d8e17eed446421e1772bdee049f617b0b0b4e1bd37f931f3d1cf2b0edd` |
+| C_3407 | 500 | 24000 | 1 | `2d570e85434c` | `a4ebdb18b9c2dba57d74fef3b5b54f2a38b75dd1820164be98dfa657d5b69142` | `20cd7853480300a2a98eaabb85716b7c78c2da854be17a970eec2c8696649f39` | `8d6ad5fd7e3de96fbf1ba777bd6377af0315dfb1a43c73b793ceb9501e686c6b` |
+| R_3407 | 500 | 24000 | 0 | `2d570e85434c` | `0ec97c4c2dd8365f4abac8861c853978e7e18bdb2125ff6c5a48e3d1d139af1a` | `9a1154760a8d0c9ce1879b44bf40f815d2bc938a657a2e0c8eeec468681855a3` | `4a226855f560866b819be2e305729f34fc180297732a3a12ff1916656e12d7bb` |
